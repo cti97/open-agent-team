@@ -1,5 +1,7 @@
 # open-agent-team
 
+[![CI](https://github.com/cti97/open-agent-team/actions/workflows/ci.yml/badge.svg)](https://github.com/cti97/open-agent-team/actions/workflows/ci.yml)
+
 **Six-role AI engineering team for GitHub issues, running on open-weight models.**
 
 One issue in. A coordinated team out: an Architect decomposes it into owned tasks, implementers
@@ -130,7 +132,7 @@ by prompt text.
 The course this is modelled on has seven steps. Here is where each one lives:
 
 1. **Setup** — `oat init`, `[project.checks]`, `oat doctor`.
-2. **Team** — `oat/roles.py` (allowlists) + `oat/prompts` in `roles.py`; the contract is the handoff.
+2. **Team** — `oat/roles.py`: six role specs, tool allowlists, standing instructions; the contract is the handoff.
 3. **Isolation** — `oat/worktree.py`: one worktree + branch per task, all from one recorded SHA.
 4. **Build** — `oat/pipeline.py::phase_build`: parallel batch per dependency level, then integration.
 5. **Verify** — `oat/verify.py` + `phase_verify`: deterministic checks, then two independent
@@ -219,6 +221,12 @@ workflows do instead of rewriting the file.
 - **One issue at a time per branch.** Concurrency across issues is a repository-level concern
   (the workflow serialises runs); this tool does not build a fleet.
 - **Cost estimates are estimates.** `max_cost_usd` uses your configured per-million prices.
+
+## Docs
+
+- [`docs/architecture.md`](docs/architecture.md) — module map, phases, the invariants each module protects
+- [`docs/models.md`](docs/models.md) — endpoint recipes, the JSON tool protocol, per-role model choice, what breaks
+- [`docs/agent-workflow.md`](docs/agent-workflow.md) — the unattended runbook: checkpoints, reruns, limits, escalation
 
 ## Development
 
