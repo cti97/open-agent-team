@@ -97,7 +97,13 @@ def cmd_doctor(args) -> int:
         return 1
 
     model = cfg.provider.model
-    if models and model not in models and not any(m.split(":")[0] == model.split(":")[0] for m in models):
+    # Ollama cloud models are resolved on demand and never appear in /v1/models,
+    # so a missing list entry is not evidence that the model is unavailable.
+    hosted = model.endswith(":cloud") or model.endswith("-cloud")
+    listed = model in models or any(m.split(":")[0] == model.split(":")[0] for m in models)
+    if hosted:
+        line("ok", "configured model", f"{model} (hosted through the local daemon)")
+    elif models and not listed:
         line("warn", "configured model", f"'{model}' is not in the endpoint's list")
     else:
         line("ok", "configured model", model)

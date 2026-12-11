@@ -53,7 +53,7 @@ This repository is the same engineering discipline rebuilt for open weights, whe
 | Tool protocol | native tool calling only | native, or a JSON-in-text protocol for models without tools |
 | Orchestration | the model decides | deterministic phases; models decide *inside* a phase |
 | Cost | per seat / per token | zero for local weights; optional spend cap for hosted |
-| Data | leaves your machine | stays on your machine with Ollama / vLLM / llama.cpp |
+| Data | leaves your machine | stays local with Ollama / vLLM / llama.cpp (Ollama *cloud* tags are hosted) |
 | Evidence | the agent's word | commits, exit codes, reviewed SHA, collected from git |
 
 ## Install
@@ -78,6 +78,7 @@ server (next section).
 ```bash
 ollama serve                       # or vLLM / llama.cpp / LM Studio
 ollama pull qwen3-coder:30b        # any tool-calling model
+# hosting it elsewhere? `model = "gpt-oss:120b-cloud"` works unchanged through the same daemon
 
 cd /path/to/your/repo
 oat init                           # writes oat.toml + .agent/ to .gitignore

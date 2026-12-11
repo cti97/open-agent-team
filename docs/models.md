@@ -23,6 +23,26 @@ tool_mode = "native"
 Ollama's `/v1` surface supports `tools` for models trained on tool calling. Verify with
 `oat doctor` — it sends one tiny request and reports whether a native tool call came back.
 
+### Ollama cloud models (hosted weights, same daemon)
+
+Ollama serves its larger hosted models through the same local `/v1` API, so nothing in
+`oat.toml` changes — only the model name:
+
+```toml
+[provider]
+base_url = "http://127.0.0.1:11434/v1"
+model = "gpt-oss:120b-cloud"     # e.g. also deepseek-v4.1-flash:1017-cloud
+tool_mode = "native"
+```
+
+Verified with `oat doctor`: native tool calling works for the current cloud tags. Two things to
+know:
+
+- **Prompts leave your machine.** Cloud models are hosted; the local-first privacy property only
+  holds for local weights.
+- **`/v1/models` does not list them.** They are resolved on demand, so `oat doctor` treats a
+  `*:cloud` / `*-cloud` name as valid and probes it instead of warning.
+
 ### vLLM (throughput, serving your own quantisation)
 
 ```bash
