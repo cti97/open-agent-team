@@ -152,6 +152,8 @@ Any role without a `model` inherits `[provider].model`.
 | Agent edits files it does not own | ignored the brief | ownership violations are recorded in the run notes and the PR body |
 | Agent never commits | expects the harness to | the harness auto-commits leftovers, so the handoff still exists |
 | Prose instead of tool calls | no native tool support | `tool_mode = "json"` |
+| HTTP 500 `error parsing tool call` | the model truncated its own tool-call JSON | the harness re-asks the turn with a nudge (3 tries), then fails the role honestly |
+| Checks fail with `No module named pytest` | the verifier inherits the CLI's environment | point `[project.checks]` at the interpreter that owns your tooling |
 | Endless small edits | weak self-checks | lower `max_turns`; the turn limit is a feature |
 
 The honest summary: this pipeline makes a competent open model behave like a team. It does not

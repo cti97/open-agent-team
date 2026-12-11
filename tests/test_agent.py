@@ -171,3 +171,47 @@ def test_read_only_role_cannot_write(tmp_path):
     assert not (tmp_path / "x.txt").exists()
     assert result.tool_log[0]["is_error"] is True
     assert result.payload["verdict"] == "PASS"
+
+
+def test_transient_provider_glitch_is_retried(tmp_path):
+    """Ollama returns 500 ("error parsing tool call") when the model truncates its
+    own tool-call JSON. The loop must re-ask instead of failing the role."""
+    from oat.providers import ProviderError
+
+    config = make_config()
+
+    class GlitchyProvider(MockProvider):
+        def __init__(self):
+            super().__init__({"backend-engineer": [
+                {"tool_calls": [{"name": "write_file", "args": {"path": "g.txt", "content": "ok"}}]},
+                {"tool_calls": [{"name": "done", "args": {"summary": "recovered"}}]},
+            ]})
+            self.failed_once = False
+
+        def chat(self, *args, **kwargs):
+            if not self.failed_once:
+                self.failed_once = True
+                raise ProviderError("HTTP 500: error parsing tool call", transient=True)
+            return super().chat(*args, **kwargs)
+
+    ctx = ToolContext(root=tmp_path, role="backend-engineer")
+    result = Agent(config, GlitchyProvider(), ctx, "backend-engineer", Budget(max_turns=8)).run("go")
+
+    assert result.ok
+    assert result.summary == "recovered"
+    assert (tmp_path / "g.txt").read_text() == "ok"
+
+
+def test_fatal_provider_error_stops_the_role(tmp_path):
+    from oat.providers import ProviderError
+
+    config = make_config()
+
+    class DeadProvider(MockProvider):
+        def chat(self, *args, **kwargs):
+            raise ProviderError("HTTP 404: model not found", transient=False)
+
+    ctx = ToolContext(root=tmp_path, role="backend-engineer")
+    result = Agent(config, DeadProvider(), ctx, "backend-engineer", Budget(max_turns=4)).run("go")
+    assert not result.ok
+    assert "provider error" in (result.error or "")

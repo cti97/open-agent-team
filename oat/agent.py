@@ -16,6 +16,7 @@ from .tools import ToolContext, dispatch, summarize_args, tool_specs
 
 TERMINAL_TOOLS = {"done", "submit_plan", "submit_verdict"}
 MAX_TOOL_ERRORS = 8
+MAX_GLITCH_RETRIES = 3
 
 
 class BudgetExceeded(RuntimeError):
@@ -135,6 +136,7 @@ class Agent:
         result = AgentResult(role=self.role, ok=False)
         nudges = 0
         tool_errors = 0
+        glitches = 0
 
         for turn in range(1, limit + 1):
             try:
@@ -151,6 +153,26 @@ class Agent:
                     role=self.role,
                 )
             except ProviderError as exc:
+                # A local model that emits a truncated tool call makes the server return
+                # 500. Re-asking with a nudge usually fixes it; failing the role does not.
+                if getattr(exc, "transient", False) and glitches < MAX_GLITCH_RETRIES:
+                    glitches += 1
+                    log.warn(
+                        f"provider glitch, re-asking the turn ({glitches}/{MAX_GLITCH_RETRIES}): "
+                        f"{str(exc)[:160]}",
+                        self.role,
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous response could not be parsed (malformed tool-call "
+                                "JSON). Retry the same step and emit exactly one complete, valid tool "
+                                "call. Keep arguments short: no trailing commas, no truncation."
+                            ),
+                        }
+                    )
+                    continue
                 result.error = f"provider error: {exc}"
                 log.error(str(exc)[:300], self.role)
                 break

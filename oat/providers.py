@@ -19,7 +19,16 @@ from .config import ProviderConfig
 
 
 class ProviderError(RuntimeError):
-    """Raised when the endpoint cannot serve the request (after retries)."""
+    """Raised when the endpoint cannot serve the request (after HTTP retries).
+
+    `transient` marks failures worth re-asking with a different prompt: rate
+    limits, 5xx, and the very common "error parsing tool call" that local servers
+    return when the model emits truncated JSON for its own tool call.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 @dataclass
@@ -155,13 +164,18 @@ class OpenAICompatProvider:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")[:800]
-                last_error = ProviderError(f"HTTP {exc.code} from {self.config.endpoint()}: {detail}")
-                if exc.code in (408, 409, 429) or exc.code >= 500:
+                retryable = exc.code in (408, 409, 429) or exc.code >= 500
+                last_error = ProviderError(
+                    f"HTTP {exc.code} from {self.config.endpoint()}: {detail}", transient=retryable
+                )
+                if retryable:
                     time.sleep(min(2 ** attempt, 20))
                     continue
                 raise last_error from exc
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                last_error = ProviderError(f"{type(exc).__name__} calling {self.config.endpoint()}: {exc}")
+                last_error = ProviderError(
+                    f"{type(exc).__name__} calling {self.config.endpoint()}: {exc}", transient=True
+                )
                 time.sleep(min(2 ** attempt, 20))
         raise last_error or ProviderError("provider call failed")
 
