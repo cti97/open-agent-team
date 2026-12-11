@@ -1,0 +1,45 @@
+# Local weights through Ollama. Nothing leaves the machine.
+#
+#   ollama serve
+#   ollama pull qwen3-coder:30b
+#
+# Copy to oat.toml at the repository root and run `oat doctor`.
+
+[provider]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3-coder:30b"
+api_key_env = ""
+tool_mode = "native"
+temperature = 0.2
+max_tokens = 8192
+timeout_s = 900
+
+[roles.architect]
+max_turns = 40
+
+[roles.backend-engineer]
+max_turns = 50
+
+[roles.frontend-engineer]
+max_turns = 50
+
+[roles.test-engineer]
+max_turns = 40
+
+[roles.code-reviewer]
+max_turns = 26
+
+[roles.release-engineer]
+max_turns = 30
+
+[limits]
+max_repair_cycles = 2
+max_total_turns = 400
+parallel_workers = 3
+
+[project]
+base_branch = "main"
+
+[project.checks]
+# Replace with the commands that decide "done" in your repository.
+test = ["pytest -q"]

@@ -1,0 +1,28 @@
+# Hosted open-weight models through an OpenAI-compatible gateway.
+#
+#   export OPENROUTER_API_KEY=...
+#
+# Set the prices so max_cost_usd is meaningful.
+
+[provider]
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen3-coder"
+api_key_env = "OPENROUTER_API_KEY"
+tool_mode = "native"
+temperature = 0.2
+max_tokens = 8192
+timeout_s = 900
+price_in_per_mtok = 0.20
+price_out_per_mtok = 0.80
+
+[limits]
+max_repair_cycles = 2
+max_total_turns = 400
+parallel_workers = 3
+max_cost_usd = 5.0
+
+[project]
+base_branch = "main"
+
+[project.checks]
+test = ["pytest -q"]

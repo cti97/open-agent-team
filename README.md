@@ -1,0 +1,236 @@
+# open-agent-team
+
+**Six-role AI engineering team for GitHub issues, running on open-weight models.**
+
+One issue in. A coordinated team out: an Architect decomposes it into owned tasks, implementers
+work in parallel git worktrees, the orchestrator integrates their commits, a Test Engineer and a
+Code Reviewer verify the *same* commit, defects go back to the responsible role, and the result
+lands as a **draft PR with the evidence attached**.
+
+No Claude Code, no Anthropic account, no vendor SDK. Every model call goes to an
+**OpenAI-compatible endpoint**: Ollama, vLLM, llama.cpp's server, LM Studio, SGLang, TGI,
+OpenRouter, Together, DeepInfra — whatever serves your weights.
+
+```
+   GitHub issue (#123)
+          │
+          ▼
+   ┌──────────────┐   read-only, plans only
+   │  Architect   │──► docs/work-items/issue-123.md  ──►  human approves
+   └──────────────┘
+          │  approved contract: acceptance criteria, owned files, dependencies
+          ▼
+   ┌───────────────────────────────────────────────────────┐
+   │  backend-engineer    frontend-engineer   test-engineer │   parallel git worktrees
+   │  (own branch)        (own branch)        (own branch)  │   one commit each, handoff
+   └───────────────────────────────────────────────────────┘
+          │  cherry-pick in dependency order, never guess a conflict
+          ▼
+   integrated candidate commit  ──►  deterministic checks (build / lint / test)
+          │                              │
+          │                              ▼
+          │                     test-engineer exercises acceptance criteria
+          ▼
+   code-reviewer (read-only) ──► PASS │ CHANGES_REQUESTED ──► repair cycle (≤2)
+          │
+          ▼
+   release-engineer packaging ──► draft PR: issue ref, diff, checks + exit codes,
+                                  reviewed SHA, limitations, review instructions
+```
+
+## Why this exists
+
+The pattern — *issue as work queue → coordinated assignments → parallel worktrees → draft PR with
+test results* — was popularised for Claude Code by
+[Chase's "Opus 5.5 + GitHub" course](https://x.com/0xChaseTM/status/2109980695787454803).
+This repository is the same engineering discipline rebuilt for open weights, where you get:
+
+| | Claude Code version | open-agent-team |
+|---|---|---|
+| Model | one vendor, one subscription | any OpenAI-compatible endpoint; mix models per role |
+| Tool protocol | native tool calling only | native, or a JSON-in-text protocol for models without tools |
+| Orchestration | the model decides | deterministic phases; models decide *inside* a phase |
+| Cost | per seat / per token | zero for local weights; optional spend cap for hosted |
+| Data | leaves your machine | stays on your machine with Ollama / vLLM / llama.cpp |
+| Evidence | the agent's word | commits, exit codes, reviewed SHA, collected from git |
+
+## Install
+
+Requires Python 3.11+ and git. **No runtime dependencies** — `tomllib` is stdlib.
+
+```bash
+git clone https://github.com/cti97/open-agent-team
+cd open-agent-team
+python -m venv .venv && . .venv/bin/activate
+pip install -e .
+
+# or run it without installing:
+python -m oat --help
+```
+
+You also want `gh` (GitHub CLI) authenticated for the repository you point it at, and a model
+server (next section).
+
+## Quickstart with local weights
+
+```bash
+ollama serve                       # or vLLM / llama.cpp / LM Studio
+ollama pull qwen3-coder:30b        # any tool-calling model
+
+cd /path/to/your/repo
+oat init                           # writes oat.toml + .agent/ to .gitignore
+```
+
+Edit `oat.toml`:
+
+```toml
+[provider]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3-coder:30b"
+tool_mode = "native"
+
+[project]
+base_branch = "main"
+
+[project.checks]
+test = ["pytest -q"]
+lint = ["ruff check ."]
+```
+
+Then check the wiring, plan, approve, run:
+
+```bash
+oat doctor                       # endpoint reachable? model present? tool calling works?
+oat contract --issue 123         # Architect writes docs/work-items/issue-123.md
+$EDITOR docs/work-items/issue-123.md
+oat approve --issue 123          # the approval gate is a human, by design
+oat run --issue 123              # build → integrate → verify → draft PR
+```
+
+Nothing is pushed and no PR is opened until the checks pass and the review returns `PASS`.
+`--no-publish` stops after verification; `--yes` skips the approval gate for unattended runs.
+
+## The six roles
+
+| Role | Tools | Can write | Job |
+|---|---|---|---|
+| `architect` | read, list, glob, grep | no | Decompose the issue into owned tasks, acceptance criteria, dependencies |
+| `backend-engineer` | + write, edit, bash | yes | Implement the assigned backend change |
+| `frontend-engineer` | + write, edit, bash | yes | Implement the assigned interface change |
+| `test-engineer` | + write, edit, bash | build phase only | Write acceptance tests; later verify without editing |
+| `code-reviewer` | read, list, glob, grep, diff | no | Independent review of the integrated commit |
+| `release-engineer` | read + bash (publish) | no | Package the verified commit into a draft PR |
+
+The Reviewer cannot edit. The Architect cannot implement. Workers cannot push, merge, or release.
+The Test Engineer loses write access during verification. That is enforced by the tool layer, not
+by prompt text.
+
+## How the seven steps map
+
+The course this is modelled on has seven steps. Here is where each one lives:
+
+1. **Setup** — `oat init`, `[project.checks]`, `oat doctor`.
+2. **Team** — `oat/roles.py` (allowlists) + `oat/prompts` in `roles.py`; the contract is the handoff.
+3. **Isolation** — `oat/worktree.py`: one worktree + branch per task, all from one recorded SHA.
+4. **Build** — `oat/pipeline.py::phase_build`: parallel batch per dependency level, then integration.
+5. **Verify** — `oat/verify.py` + `phase_verify`: deterministic checks, then two independent
+   judgements, then a bounded repair loop bound to the candidate SHA.
+6. **Deliver** — `oat/deliver.py`: preflight, PR body with evidence, push, draft PR, then verify
+   what GitHub actually received.
+7. **Automate** — `.github/workflows/ai-team.yml` + `docs/agent-workflow.md`: checkpoints pushed
+   to their own ref, resume without duplicating delivery, at most two repair cycles.
+
+## Evidence, not vibes
+
+Everything in the PR body is collected from the repository, not from a model's summary:
+
+- the exact commits each role produced (`git rev-list start..head` per worktree),
+- the files each role changed (`git diff --name-only`), checked against the contract's ownership,
+- exit codes of the configured checks, run by the orchestrator on the integrated commit,
+- the SHA the review was bound to; if the code changes, the approval is void,
+- the test engineer's per-criterion evidence, saved to `.agent/state/issue-N/`.
+
+Three green reports never add up to a green integration, so the final gate is a single commit
+that was tested and reviewed as one artefact.
+
+## Commands
+
+```
+oat init                 write oat.toml, ignore .agent/
+oat doctor               probe git, gh, endpoint, model, tool calling, checks
+oat models               list models the endpoint serves
+oat contract --issue N   Architect drafts the contract (stops for approval)
+oat approve --issue N    approve or --revoke the contract
+oat run --issue N        full pipeline; --resume, --yes, --no-publish, --dry-run
+oat status --issue N     print the checkpoint
+oat clean --issue N      remove agent worktrees (--state also drops checkpoints)
+oat demo                 end-to-end run with a scripted model, no GPU needed
+```
+
+`oat demo` builds a throwaway repo with a failing test, a bare origin, and a stub `gh`, then runs
+the whole pipeline in about two seconds. It is the fastest way to see the machinery and it is
+exercised in CI.
+
+## Configuration
+
+See [`configs/`](configs/) for ready-made files: `ollama.toml`, `vllm.toml`, `llama-cpp.toml`,
+`openrouter.toml`, and `mixed-roles.toml` (a small model for review, a big one for architecture).
+
+Role-level overrides let you spend compute where it matters:
+
+```toml
+[roles.architect]
+model = "qwen3.5-235b-a22b"     # planning needs the strongest model
+max_turns = 30
+
+[roles.code-reviewer]
+model = "qwen3-coder:30b"        # review is bounded and cheap
+max_turns = 20
+```
+
+Guardrails in `[limits]`: `max_repair_cycles` (default 2), `max_total_turns` (400),
+`parallel_workers` (3), `bash_timeout_s`, and optional `max_cost_usd` for hosted endpoints.
+
+## Safety
+
+- File tools are jailed to the role's worktree; absolute paths and `..` are refused.
+- `git push`, `git merge`, `gh pr merge`, `gh release`, `git reset --hard`, `rm -rf /`, `sudo`,
+  and `curl | sh` are refused by the shell tool. Only `release-engineer` may push, and nobody
+  may merge.
+- The integration checkout must be clean before and after integration; a conflicted cherry-pick
+  is aborted and reported rather than resolved by guessing.
+- Delivery preflight refuses to publish unless the tree is clean, `HEAD` equals the verified SHA,
+  every check passed, and the review verdict is `PASS`.
+- The PR is always a draft. A human merges.
+
+## Honest limits
+
+- **Small models plan badly.** A 7B model will produce contracts with overlapping ownership or
+  vague criteria; the validator rejects them, but you will see retries. Use a strong model for
+  `architect` and smaller ones for scoped work.
+- **Tool calling varies.** Some open models emit tool calls as prose. Set `tool_mode = "json"`
+  and the harness switches to a strict fenced-JSON protocol it can parse.
+- **Checks must be honest.** If `[project.checks]` is empty, verification rests on the review
+  alone, and the PR body says so.
+- **One issue at a time per branch.** Concurrency across issues is a repository-level concern
+  (the workflow serialises runs); this tool does not build a fleet.
+- **Cost estimates are estimates.** `max_cost_usd` uses your configured per-million prices.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest -q            # 88 tests: tools, contract, worktrees, integration, agent loop, e2e
+python -m oat demo   # full pipeline against a real throwaway repo
+```
+
+The test suite builds real repositories, real worktrees, real cherry-picks and real commits. Only
+the model and the GitHub API are stubbed.
+
+## Credits
+
+Workflow and prompts inspired by Chase ([@0xChaseTM](https://x.com/0xChaseTM)),
+["Opus 5.5 + GitHub: Build Your Own Multi-Agent Development Team"](https://x.com/0xChaseTM/status/2109980695787454803).
+This implementation is independent, unaffiliated, and targets open-weight models.
+
+MIT licensed.

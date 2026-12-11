@@ -1,0 +1,92 @@
+# The unattended runbook
+
+This is the document the team follows when nobody is watching. It is the contract between you and
+the automation: the workflow runs it, the Architect reads it, and the limits come from `oat.toml`.
+
+## Preconditions (the workflow stops if any is false)
+
+1. The issue has an **approved contract**: `docs/work-items/issue-<n>.md` exists on the default
+   branch with `approved: true`.
+2. The contract has acceptance criteria, at least one task, disjoint file ownership and no
+   dependency cycle. `oat approve` refuses to write `approved: true` for a contract that fails
+   validation.
+3. `[project.checks]` names the commands that decide "done" for this repository.
+4. The provider answers: `oat doctor` passes endpoint, model and tool-calling probes.
+
+If the contract is missing, the run stops with exit code 2 and says how to create it. It never
+invents requirements to keep moving.
+
+## Branch and workspace rules
+
+- Integration branch: `ai-team/issue-<n>`, created from the default branch.
+- Worker branches: `ai-team/<n>/<role>/<task-id>`, one worktree each, all started from the same
+  recorded SHA within a batch.
+- Worktrees live under `.agent/worktrees/issue-<n>/` and are gitignored.
+- The integration branch is never force-pushed. If it drifted, resume instead of resetting.
+
+## Checkpoints
+
+Every phase transition writes `.agent/state/issue-<n>/checkpoint.json` and pushes a one-file
+commit to `refs/heads/ai-team/state/issue-<n>`:
+
+| Field | Meaning |
+|---|---|
+| `phase` | `start`, `contract`, `approved`, `build`, `integrated`, `verified`, `delivered` |
+| `base_sha` | the commit the team branched from |
+| `batch_start_sha` | the SHA the current worker batch started from |
+| `workers` | task id → worker head SHA |
+| `candidate_sha` | the commit that was tested and reviewed |
+| `checks` | command + exit code + output of the deterministic checks |
+| `verdict` | review verdict, summary, findings |
+| `delivery` | PR number, URL, draft flag, head SHA |
+
+State is metadata, kept out of the verified branch on purpose. A rerun fetches the ref and resumes;
+it does not depend on the previous runner's disk.
+
+## Rerun semantics
+
+- `oat run --issue <n> --resume` continues from the recorded phase.
+- Completed phases are not repeated. A verified candidate is not re-tested unless the code changed.
+- An existing draft PR for the branch is updated, never duplicated (`gh pr list --head` first).
+- Any new commit invalidates the old verification: the repair loop re-runs checks and review and
+  records the new `candidate_sha`.
+
+## Limits
+
+From `[limits]` in `oat.toml`:
+
+| Control | Default | Why |
+|---|---|---|
+| `max_repair_cycles` | 2 | stops the review/fix loop from running forever |
+| `max_total_turns` | 400 | bounds model spend across every role in the run |
+| `parallel_workers` | 3 | keeps a runner (and a GPU) from thrashing |
+| `bash_timeout_s` | 600 | one hung command cannot eat the job |
+| `max_cost_usd` | unset | optional spend ceiling for hosted endpoints |
+
+Plus the workflow's own `timeout-minutes` and `concurrency` group.
+
+## Escalation
+
+The run stops and reports instead of guessing when:
+
+- the contract is invalid or unapproved,
+- two workers' commits conflict during integration (files are reported, cherry-pick aborted),
+- a worker produces no commit,
+- verification fails after the allowed repair cycles,
+- delivery preflight fails (dirty tree, SHA mismatch, failing checks, non-PASS review),
+- the provider is unreachable or the budget is exhausted.
+
+Each of these leaves the checkpoint at the last good phase plus a report at
+`.agent/state/issue-<n>/report.md`. Nothing is pushed and no PR is opened on failure.
+
+## What the automation must never do
+
+- merge a pull request, or mark a draft as ready for review,
+- push to the default branch,
+- weaken or delete tests to make a check pass,
+- publish while a required check is failing, blocked, or unverified,
+- continue past a conflict by picking a winner.
+
+The end state of a successful run is exactly one thing: **a draft PR whose body carries the
+verified SHA, the checks and their exit codes, and the review verdict.** A human decides what
+happens next.

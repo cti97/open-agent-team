@@ -1,0 +1,26 @@
+# A single GGUF on a laptop (llama.cpp server).
+#
+#   llama-server -m models/qwen3-coder-30b-Q4_K_M.gguf --port 8080 --jinja
+#
+# "auto" sends native tools when the chat template supports them and still
+# accepts a fenced-JSON answer when it does not.
+
+[provider]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen3-coder-30b"
+tool_mode = "auto"
+temperature = 0.2
+max_tokens = 4096
+timeout_s = 1200
+
+[limits]
+parallel_workers = 1       # one model instance, one request at a time
+max_repair_cycles = 1
+max_total_turns = 250
+bash_timeout_s = 900
+
+[project]
+base_branch = "main"
+
+[project.checks]
+test = ["pytest -q"]

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "open-agent-team"
+version = "0.1.0"
+description = "Six-role AI engineering team for GitHub issues, running on open-weight models through any OpenAI-compatible endpoint."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "cti97" }]
+keywords = ["agents", "open-weights", "ollama", "vllm", "git-worktree", "code-review"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Software Development :: Build Tools",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+oat = "oat.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/cti97/open-agent-team"
+
+[tool.hatch.build.targets.wheel]
+packages = ["oat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error::DeprecationWarning:oat.*"]

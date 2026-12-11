@@ -1,0 +1,43 @@
+# Spend the compute where it changes the outcome.
+#
+# Planning and review are judgement work: use the strongest model.
+# Implementation is token-heavy but scoped: use a cheaper coder model.
+# Delivery is deterministic: it barely needs a model at all.
+
+[provider]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3-coder:30b"          # default for any role without an override
+tool_mode = "native"
+
+[roles.architect]
+model = "qwen3.5:235b-a22b"        # the planner
+max_turns = 40
+
+[roles.code-reviewer]
+model = "qwen3.5:235b-a22b"        # the sceptic
+max_turns = 26
+
+[roles.backend-engineer]
+max_turns = 50
+
+[roles.frontend-engineer]
+max_turns = 50
+
+[roles.test-engineer]
+max_turns = 40
+
+[roles.release-engineer]
+model = "qwen3:8b"
+max_turns = 20
+
+[limits]
+max_repair_cycles = 2
+max_total_turns = 400
+parallel_workers = 2
+
+[project]
+base_branch = "main"
+
+[project.checks]
+test = ["pytest -q"]
+lint = ["ruff check ."]

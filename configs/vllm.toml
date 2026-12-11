@@ -1,0 +1,25 @@
+# vLLM serving an open-weight coding model on your own GPU.
+#
+#   vllm serve Qwen/Qwen3-Coder-30B-A3B-Instruct --port 8000 \
+#     --enable-auto-tool-choice --tool-call-parser hermes
+#
+# Without the tool-call parser the server answers in prose: use tool_mode = "json".
+
+[provider]
+base_url = "http://127.0.0.1:8000/v1"
+model = "Qwen/Qwen3-Coder-30B-A3B-Instruct"
+tool_mode = "native"
+temperature = 0.2
+max_tokens = 8192
+timeout_s = 900
+
+[limits]
+parallel_workers = 2      # leave VRAM for the server's own batching
+max_repair_cycles = 2
+max_total_turns = 400
+
+[project]
+base_branch = "main"
+
+[project.checks]
+test = ["pytest -q"]

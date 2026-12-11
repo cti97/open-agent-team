@@ -1,0 +1,76 @@
+name: AI development team
+
+# Unattended runs. One issue in, one draft PR out, never a merge.
+#
+# The model endpoint comes from repository variables/secrets so this workflow
+# file is identical for local Ollama on a self-hosted runner, vLLM on a GPU box,
+# and a hosted open-weight provider.
+#
+#   vars.OAT_BASE_URL   e.g. http://127.0.0.1:11434/v1
+#   vars.OAT_MODEL      e.g. qwen3-coder:30b
+#   vars.OAT_TOOL_MODE  native | json | auto
+#   secrets.OAT_API_KEY for hosted endpoints only
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number with an approved contract"
+        required: true
+        type: number
+
+concurrency:
+  # One run per issue; different issues may run in parallel if the runner can take it.
+  group: ai-team-${{ inputs.issue }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  develop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OAT_BASE_URL: ${{ vars.OAT_BASE_URL }}
+      OAT_MODEL: ${{ vars.OAT_MODEL }}
+      OAT_TOOL_MODE: ${{ vars.OAT_TOOL_MODE || 'auto' }}
+      OAT_API_KEY: ${{ secrets.OAT_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install open-agent-team
+        run: |
+          python -m pip install -U pip
+          python -m pip install -e .
+
+      # Add the project's own runtime and services here before the run.
+
+      - name: Check the endpoint and the model
+        run: python -m oat doctor
+
+      - name: Run the team
+        # --resume makes reruns safe: completed phases are skipped, an existing
+        # draft PR is updated instead of duplicated.
+        run: python -m oat run --issue ${{ inputs.issue }} --yes --resume
+
+      - name: Upload run artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oat-issue-${{ inputs.issue }}
+          path: |
+            .agent/state/issue-${{ inputs.issue }}/
+          if-no-files-found: warn
+          retention-days: 14

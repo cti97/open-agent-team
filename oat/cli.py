@@ -1,0 +1,355 @@
+"""Command line entry point: `oat <command>`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+from . import __version__, log
+from .config import CONFIG_FILENAME, DEFAULT_CONFIG, ConfigError, load_config
+from .contract import contract_path, parse, set_approved
+from .demo import run_demo
+from .pipeline import ApprovalRequired, Pipeline, PipelineError, RunOptions
+from .providers import OpenAICompatProvider, ProviderError, build_provider
+from .state import StateStore
+
+REPO_ROOT_HINT = "run this from the root of the repository you want the team to work on"
+
+
+def _config(path: str | None, root: Path | None = None):
+    return load_config(path, root=root)
+
+
+def _integration_worktree(root: Path, issue: int, cfg) -> Path:
+    return root / cfg.project.worktree_dir / f"issue-{issue}" / "integration"
+
+
+def _contract_file(root: Path, issue: int, cfg) -> Path | None:
+    """The contract lives in the integration worktree once a run exists."""
+    worktree_file = _integration_worktree(root, issue, cfg) / contract_path(Path("."), issue)
+    if worktree_file.exists():
+        return worktree_file
+    main_file = contract_path(root, issue)
+    return main_file if main_file.exists() else None
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+
+
+def cmd_init(args) -> int:
+    root = Path.cwd()
+    target = root / CONFIG_FILENAME
+    if target.exists() and not args.force:
+        print(f"{target} already exists (use --force to overwrite)")
+    else:
+        target.write_text(DEFAULT_CONFIG, encoding="utf-8")
+        print(f"wrote {target}")
+    ignore = root / ".gitignore"
+    lines = set(ignore.read_text(encoding="utf-8").splitlines()) if ignore.exists() else set()
+    if ".agent/" not in lines:
+        existing = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
+        ignore.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n") + ".agent/\n",
+                          encoding="utf-8")
+    print(
+        "\nNext:\n"
+        "  1. set [provider] base_url and model to your open-weight endpoint\n"
+        "  2. set [project.checks] to the commands this repository must pass\n"
+        "  3. oat doctor\n"
+        "  4. oat contract --issue <n>   then review and `oat approve --issue <n>`\n"
+        "  5. oat run --issue <n>\n"
+    )
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    cfg = _config(args.config)
+    ok = True
+
+    def line(status: str, name: str, detail: str = "") -> None:
+        print(f"[{status:<4}] {name:<22} {detail}")
+
+    print(f"open-agent-team {__version__}  (python {sys.version.split()[0]})")
+    if not (cfg.root / ".git").exists():
+        line("FAIL", "git repository", f"{cfg.root} is not a git repo")
+        ok = False
+    else:
+        line("ok", "git repository", str(cfg.root))
+    if shutil.which("gh"):
+        line("ok", "gh CLI", shutil.which("gh") or "")
+    else:
+        line("warn", "gh CLI", "missing: draft PRs cannot be opened (use --no-publish)")
+    if cfg.mock_script:
+        line("ok", "provider", f"mock script {cfg.mock_script}")
+        return 0 if ok else 1
+
+    provider = OpenAICompatProvider(cfg.provider, retries=1)
+    line("info", "endpoint", cfg.provider.endpoint())
+    try:
+        models = provider.list_models()
+        line("ok", "endpoint reachable", f"{len(models)} model(s) advertised")
+    except Exception as exc:  # noqa: BLE001 - doctor reports, never raises
+        line("FAIL", "endpoint reachable", str(exc)[:160])
+        return 1
+
+    model = cfg.provider.model
+    if models and model not in models and not any(m.split(":")[0] == model.split(":")[0] for m in models):
+        line("warn", "configured model", f"'{model}' is not in the endpoint's list")
+    else:
+        line("ok", "configured model", model)
+
+    # Probe tool calling: one tiny request that must produce a tool call.
+    probe_tools = [{
+        "type": "function",
+        "function": {
+            "name": "report_ready",
+            "description": "Confirm the model can call tools.",
+            "parameters": {"type": "object", "properties": {"ready": {"type": "boolean"}},
+                           "required": ["ready"]},
+        },
+    }]
+    try:
+        response = provider.chat(
+            [{"role": "user", "content": "Call report_ready with ready=true. Do not answer in prose."}],
+            tools=probe_tools,
+            model=model,
+            temperature=0.0,
+        )
+        if response.tool_calls:
+            line("ok", "tool calling", f"native ({response.tool_calls[0].name})")
+        else:
+            line("warn", "tool calling", "no tool call returned; set tool_mode = \"json\"")
+    except ProviderError as exc:
+        line("warn", "tool calling", str(exc)[:160])
+
+    checks = cfg.all_checks()
+    line("info", "checks configured", f"{len(checks)}: {', '.join(checks) or '(none)'}")
+    if not checks:
+        line("warn", "checks", "no [project.checks] entries; verification would rest on review alone")
+    return 0 if ok else 1
+
+
+def cmd_contract(args) -> int:
+    cfg = _config(args.config)
+    opts = RunOptions(issue=args.issue, base=args.base, yes=False, contract_only=True)
+    pipeline = Pipeline(cfg, build_provider(cfg), opts, gh=args.gh)
+    try:
+        pipeline.run()
+    except ApprovalRequired:
+        pass
+    except PipelineError as exc:
+        log.error(str(exc))
+        return exc.exit_code
+    path = _contract_file(cfg.root, args.issue, cfg)
+    if path:
+        print(f"\ncontract: {path}\n\nReview it, then run: oat approve --issue {args.issue}")
+    return 0
+
+
+def cmd_approve(args) -> int:
+    cfg = _config(args.config)
+    path = _contract_file(cfg.root, args.issue, cfg)
+    if not path:
+        log.error(f"no contract for issue #{args.issue}; run `oat contract --issue {args.issue}` first")
+        return 1
+    contract = set_approved(path, not args.revoke)
+    print(f"approved={str(contract.approved).lower()}  {path}")
+    worktree = _integration_worktree(cfg.root, args.issue, cfg)
+    if worktree.exists():
+        from .gitutils import commit_all
+
+        sha = commit_all(worktree, f"contract: {'approve' if contract.approved else 'revoke'} issue #{args.issue}")
+        print(f"committed in {worktree.name}: {sha[:7] if sha else '(nothing to commit)'}")
+    else:
+        print("no integration worktree yet; the file will be committed when the run starts")
+    return 0
+
+
+def cmd_run(args) -> int:
+    cfg = _config(args.config)
+    opts = RunOptions(
+        issue=args.issue,
+        base=args.base,
+        yes=args.yes,
+        resume=args.resume,
+        publish=not args.no_publish,
+        dry_run=args.dry_run,
+        max_repairs=args.max_repairs,
+    )
+    pipeline = Pipeline(cfg, build_provider(cfg), opts, gh=args.gh)
+    try:
+        report = pipeline.run()
+    except ApprovalRequired as exc:
+        print(f"\n{exc}\n")
+        return exc.exit_code
+    except PipelineError as exc:
+        log.error(str(exc))
+        try:
+            pipeline.state.artifact(args.issue, "report.md").write_text(
+                pipeline.report.markdown(), encoding="utf-8"
+            )
+        except OSError:
+            pass
+        return exc.exit_code
+    except KeyboardInterrupt:  # pragma: no cover
+        log.warn("interrupted; rerun with --resume")
+        return 130
+
+    artifact = pipeline.state.artifact(args.issue, "report.md")
+    artifact.write_text(report.markdown(), encoding="utf-8")
+    print("\n" + report.markdown())
+    print(f"report: {artifact}")
+    return 0
+
+
+def cmd_status(args) -> int:
+    cfg = _config(args.config)
+    store = StateStore(cfg.root / cfg.project.state_dir)
+    checkpoint = store.load(args.issue)
+    if not checkpoint:
+        print(f"no state for issue #{args.issue}")
+        return 1
+    print(json.dumps(checkpoint.to_dict(), indent=2))
+    return 0
+
+
+def cmd_clean(args) -> int:
+    cfg = _config(args.config)
+    from .worktree import WorktreeManager
+
+    manager = WorktreeManager(cfg.root, cfg.root / cfg.project.worktree_dir,
+                              cfg.project.branch_prefix, args.issue)
+    if not args.yes:
+        print(f"would remove worktrees under {manager.base_dir / f'issue-{args.issue}'}")
+        print("re-run with --yes to remove them, or --state too to delete checkpoints")
+        return 0
+    removed = manager.remove_all(args.issue)
+    print(f"removed {removed} worktree(s)")
+    if args.state:
+        state_dir = cfg.root / cfg.project.state_dir / f"issue-{args.issue}"
+        if state_dir.exists():
+            shutil.rmtree(state_dir)
+            print(f"removed {state_dir}")
+    print(f"the branch {cfg.project.branch_prefix}/issue-{args.issue} was left intact")
+    return 0
+
+
+def cmd_demo(args) -> int:
+    try:
+        report, base = run_demo(args.dir)
+    except PipelineError as exc:
+        log.error(str(exc))
+        return exc.exit_code
+    print("\n" + report.markdown())
+    print(f"demo repository: {base}")
+    if report.errors:
+        return 1
+    if report.phase != "delivered":
+        return 1
+    pr_body = Path(report.body_path)
+    if not pr_body.exists() or "Verification evidence" not in pr_body.read_text(encoding="utf-8"):
+        print("PR body is missing verification evidence")
+        return 1
+    return 0
+
+
+def cmd_models(args) -> int:
+    cfg = _config(args.config)
+    provider = OpenAICompatProvider(cfg.provider, retries=1)
+    try:
+        for model in provider.list_models():
+            print(model)
+    except Exception as exc:  # noqa: BLE001
+        log.error(f"could not list models: {exc}")
+        return 1
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# Parser
+# --------------------------------------------------------------------------- #
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="oat",
+        description="Six-role AI engineering team for GitHub issues, running on open-weight models.",
+    )
+    parser.add_argument("--version", action="version", version=f"open-agent-team {__version__}")
+    parser.add_argument("--config", help=f"path to {CONFIG_FILENAME}")
+    parser.add_argument("--quiet", action="store_true", help="suppress progress logging")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    init = sub.add_parser("init", help="write oat.toml and .gitignore entries")
+    init.add_argument("--force", action="store_true")
+    init.set_defaults(func=cmd_init)
+
+    doctor = sub.add_parser("doctor", help="check git, gh, the endpoint and tool calling")
+    doctor.set_defaults(func=cmd_doctor)
+
+    contract = sub.add_parser("contract", help="have the Architect draft the work contract")
+    contract.add_argument("--issue", type=int, required=True)
+    contract.add_argument("--base")
+    contract.add_argument("--gh", default="gh")
+    contract.set_defaults(func=cmd_contract)
+
+    approve = sub.add_parser("approve", help="approve (or revoke) the contract for an issue")
+    approve.add_argument("--issue", type=int, required=True)
+    approve.add_argument("--revoke", action="store_true")
+    approve.set_defaults(func=cmd_approve)
+
+    run = sub.add_parser("run", help="run the full pipeline for one issue")
+    run.add_argument("--issue", type=int, required=True)
+    run.add_argument("--base", help="base branch (default: [project].base_branch)")
+    run.add_argument("--yes", action="store_true", help="auto-approve the contract")
+    run.add_argument("--resume", action="store_true", help="continue an interrupted run")
+    run.add_argument("--no-publish", action="store_true", help="stop before pushing or opening a PR")
+    run.add_argument("--dry-run", action="store_true", help="write the PR body but do not push")
+    run.add_argument("--max-repairs", type=int, help="override [limits].max_repair_cycles")
+    run.add_argument("--gh", default="gh")
+    run.set_defaults(func=cmd_run)
+
+    status = sub.add_parser("status", help="print the checkpoint for an issue")
+    status.add_argument("--issue", type=int, required=True)
+    status.set_defaults(func=cmd_status)
+
+    clean = sub.add_parser("clean", help="remove agent worktrees")
+    clean.add_argument("--issue", type=int, required=True)
+    clean.add_argument("--yes", action="store_true")
+    clean.add_argument("--state", action="store_true", help="also delete checkpoints and transcripts")
+    clean.set_defaults(func=cmd_clean)
+
+    demo = sub.add_parser("demo", help="run the whole pipeline with a scripted model")
+    demo.add_argument("--dir", help="where to build the demo repository")
+    demo.set_defaults(func=cmd_demo)
+
+    models = sub.add_parser("models", help="list models from the configured endpoint")
+    models.set_defaults(func=cmd_models)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    log.set_quiet(args.quiet)
+    if args.command not in ("init", "demo"):
+        try:
+            _config(args.config)
+        except ConfigError as exc:
+            log.error(str(exc))
+            return 1
+    try:
+        return int(args.func(args) or 0)
+    except ConfigError as exc:
+        log.error(str(exc))
+        return 1
+    except KeyboardInterrupt:  # pragma: no cover
+        return 130
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
