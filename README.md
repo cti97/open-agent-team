@@ -210,6 +210,19 @@ workflows do instead of rewriting the file.
   every check passed, and the review verdict is `PASS`.
 - The PR is always a draft. A human merges.
 
+## Verified on real weights
+
+One issue, `gpt-oss:20b` on Ollama, no Claude anywhere: the Architect produced a two-task
+contract, the Backend Engineer added `power()` with type validation, the Test Engineer wrote
+`tests/test_power.py`, the integrated commit passed `pytest`, the Code Reviewer returned `PASS`,
+and the draft PR body carried the provenance table, the reviewed SHA and the check output. The
+run also surfaced two real defects that are now fixed and covered by tests: a planner that used
+`owned_files` instead of `files`, and Ollama returning `500 error parsing tool call` on a
+truncated generation.
+
+With a small local model, expect to widen `max_turns` for implementers: a 20B model spent 17 of
+20 turns reading before its first edit.
+
 ## Honest limits
 
 - **Small models plan badly.** A 7B model will produce contracts with overlapping ownership or
