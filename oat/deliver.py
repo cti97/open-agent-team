@@ -141,7 +141,10 @@ def gh_available(gh: str = "gh") -> bool:
 
 
 def run_gh(args: list[str], cwd: Path, gh: str = "gh") -> tuple[int, str, str]:
-    proc = subprocess.run([gh, *args], cwd=str(cwd), capture_output=True, text=True, timeout=300)
+    try:
+        proc = subprocess.run([gh, *args], cwd=str(cwd), capture_output=True, text=True, timeout=300)
+    except (FileNotFoundError, PermissionError) as exc:
+        return 127, "", f"gh is not executable from here: {exc}"
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 
 

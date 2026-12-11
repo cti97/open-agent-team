@@ -127,6 +127,7 @@ Any role without a `model` inherits `[provider].model`.
 | Symptom | Cause | Fix |
 |---|---|---|
 | Contract rejected: "no owned files" | model returns tasks without file paths | stronger architect model; the validator retries once with feedback |
+| Plan uses odd field names | `owned_files`, `dependencies`, `description`, `role: developer` | normalised automatically; only missing *ownership* fails validation |
 | Contract rejected: "claimed by both" | overlapping ownership | same — or write the contract yourself and approve it |
 | Agent edits files it does not own | ignored the brief | ownership violations are recorded in the run notes and the PR body |
 | Agent never commits | expects the harness to | the harness auto-commits leftovers, so the handoff still exists |

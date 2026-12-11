@@ -191,6 +191,10 @@ max_turns = 20
 Guardrails in `[limits]`: `max_repair_cycles` (default 2), `max_total_turns` (400),
 `parallel_workers` (3), `bash_timeout_s`, and optional `max_cost_usd` for hosted endpoints.
 
+One `oat.toml` can travel between a laptop, a GPU box and CI: `OAT_BASE_URL`, `OAT_MODEL`,
+`OAT_TOOL_MODE` and `OAT_API_KEY` override the provider section at runtime, which is what the
+workflows do instead of rewriting the file.
+
 ## Safety
 
 - File tools are jailed to the role's worktree; absolute paths and `..` are refused.
@@ -220,7 +224,7 @@ Guardrails in `[limits]`: `max_repair_cycles` (default 2), `max_total_turns` (40
 
 ```bash
 pip install -e ".[dev]"
-pytest -q            # 88 tests: tools, contract, worktrees, integration, agent loop, e2e
+pytest -q            # tools, contract, worktrees, integration, repair loop, e2e
 python -m oat demo   # full pipeline against a real throwaway repo
 ```
 

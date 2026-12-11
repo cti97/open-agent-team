@@ -128,12 +128,12 @@ def route_findings(verdict: Verdict, contract: Contract) -> dict[str, list[dict[
 def false_confidence_warnings(checks: list[CheckResult], verdict: Verdict, changed: list[str]) -> list[str]:
     """Remind the human what green checks still do not prove."""
     notes = []
-    if any(path.startswith(("tests/", "test_")) or "/test" in path for path in changed) and not checks:
-        notes.append("tests changed but no checks were configured")
-    if verdict.passed and not checks:
-        notes.append("review passed without any executed checks")
-    if verdict.reviewed_sha and verdict.reviewed_sha[:7] not in ("", "unknown"):
-        notes.append(f"review recorded SHA {verdict.reviewed_sha[:7]}")
+    if not checks:
+        notes.append("no checks were executed; `green` rests on the review alone")
+    if any(path.startswith(("tests/", "test_")) or "/test" in path for path in changed):
+        notes.append("the test files themselves were changed; inspect them before trusting the suite")
+    if verdict.passed and not verdict.findings:
+        notes.append("the review returned PASS without itemised findings")
     return notes
 
 

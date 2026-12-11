@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import subprocess
 import threading
 import time
@@ -49,12 +50,13 @@ from .handoff import Handoff, collect, ownership_violations, save
 from .integrate import integrate
 from .providers import Provider, extract_json_object
 from .roles import SPECS
-from .state import Checkpoint, StateStore, push_checkpoint, state_ref
+from .state import Checkpoint, StateStore, fetch_checkpoint, push_checkpoint, state_ref
 from .tools import ToolContext
 from .verify import (
     CheckResult,
     Verdict,
     all_passed,
+    false_confidence_warnings,
     parse_verdict,
     route_findings,
     run_checks,
@@ -135,7 +137,8 @@ class Pipeline:
         self.config = config
         self.provider = provider
         self.options = options
-        self.gh = gh
+        # A path like ../bin/gh must not be re-resolved against the worktree cwd later.
+        self.gh = os.path.abspath(gh) if os.sep in gh else gh
         self.root = config.root
         self.issue = options.issue
         self.state = StateStore(self.root / config.project.state_dir)
@@ -148,6 +151,7 @@ class Pipeline:
             price_in_per_mtok=config.provider.price_in_per_mtok,
             price_out_per_mtok=config.provider.price_out_per_mtok,
         )
+        self.had_local_state = self.state.path(self.issue).exists()
         self.cp: Checkpoint = self.state.load(self.issue) or Checkpoint(issue=self.issue)
         self.cp.base_branch = options.base or self.cp.base_branch or config.project.base_branch
         self.branch = f"{config.project.branch_prefix}/issue-{self.issue}"
@@ -187,11 +191,31 @@ class Pipeline:
 
         self._refresh_state()
 
+        if self.options.resume and not self.had_local_state:
+            # A fresh runner has no local checkpoint: rebuild it from the state ref.
+            recovered = fetch_checkpoint(
+                self.root, state_ref(self.config.project.branch_prefix, self.issue),
+                self.state.path(self.issue),
+            )
+            if recovered:
+                self.cp = recovered
+                log.info(f"recovered checkpoint from origin at phase '{self.cp.phase}'")
+                self._refresh_state()
+
         if self.options.resume:
             if not self.cp.integration_branch:
                 raise PipelineError("nothing to resume: no checkpoint records an integration branch")
             self.branch = self.cp.integration_branch
             self.report.branch = self.branch
+            if try_git(self.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{self.branch}")[0] != 0:
+                code, _, err = try_git(
+                    self.root, "fetch", "origin", f"{self.branch}:{self.branch}", timeout=600
+                )
+                if code != 0:
+                    raise PipelineError(
+                        f"cannot resume: branch {self.branch} is neither local nor on origin ({err[:200]})"
+                    )
+                log.info(f"fetched {self.branch} from origin")
             if self.cp.reached("integrated"):
                 self.handoffs = self._load_handoffs()
             self.integration = self.manager.create_named(INTEGRATION_NAME, self.branch, self.cp.base_sha or "HEAD")
@@ -221,10 +245,21 @@ class Pipeline:
         self.report.phase = self.cp.phase
         self.report.candidate = self.cp.candidate_sha
 
+    def _publish_branch(self) -> None:
+        """Keep the integration branch on origin so a lost runner can resume."""
+        if not (self.options.publish and not self.options.dry_run) or self.integration is None:
+            return
+        code, _, err = try_git(
+            self.integration.path, "push", "--set-upstream", "origin", self.branch, timeout=600
+        )
+        if code != 0:
+            log.warn(f"could not push {self.branch}: {err[:200]}")
+
     def _save_state(self) -> None:
         self.state.save(self.cp)
         self.report.phase = self.cp.phase
         self.report.candidate = self.cp.candidate_sha or self.report.candidate
+        self._publish_branch()
         if self.options.publish and not self.options.dry_run:
             ok, detail = push_checkpoint(
                 self.root, self.cp, state_ref(self.config.project.branch_prefix, self.issue)
@@ -266,20 +301,22 @@ class Pipeline:
             raise PipelineError("integration worktree is not ready")
 
         # The contract is committed on the integration branch, inside the integration
-        # worktree, so it is present in every worker's starting tree.
+        # worktree, so it is present in every worker's starting tree (and in a fresh
+        # clone that fetched the branch).
         path = contract_path(self.integration.path, self.issue)
-        if self.cp.contract_path and Path(self.cp.contract_path).exists():
-            self.contract = parse(Path(self.cp.contract_path))
-            log.info(f"using existing contract {self.contract.path}")
-            if not self.contract.approved:
-                self._approval_gate()
-            return self.contract
+        if not path.exists():
+            legacy = contract_path(self.root, self.issue)  # pre-worktree checkout
+            if legacy.exists():
+                path = legacy
 
-        if self.cp.reached("contract") and contract_path(self.root, self.issue).exists():
-            path = contract_path(self.root, self.issue)
+        if self.cp.contract_path and Path(self.cp.contract_path).exists():
+            path = Path(self.cp.contract_path)
         if self.cp.reached("contract") and path.exists():
             self.contract = parse(path)
-            self._approval_gate()
+            self.cp.contract_path = str(path)
+            log.info(f"using existing contract {path}")
+            if not self.contract.approved:
+                self._approval_gate()
             return self.contract
 
         log.phase("contract", "architect is decomposing the issue")
@@ -514,6 +551,9 @@ class Pipeline:
 
             evidence = self._test_evidence(contract, verify_wt, candidate, checks)
             verdict = self._review(contract, verify_wt, candidate, checks, evidence)
+
+            for warning in false_confidence_warnings(checks, verdict, changed_files(verify_wt.path, self.cp.base_sha)):
+                self.report.notes.append(warning)
 
             if checks_ok and verdict.passed:
                 self.cp.advance(

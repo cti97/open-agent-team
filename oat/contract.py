@@ -134,32 +134,115 @@ def contract_path(root: Path, issue: int) -> Path:
     return root / CONTRACT_DIR / f"issue-{issue}.md"
 
 
+ROLE_ALIASES = {
+    "architect": "architect",
+    "backend": "backend-engineer",
+    "backend engineer": "backend-engineer",
+    "backend-engineer": "backend-engineer",
+    "backend developer": "backend-engineer",
+    "server": "backend-engineer",
+    "developer": "backend-engineer",
+    "engineer": "backend-engineer",
+    "frontend": "frontend-engineer",
+    "frontend engineer": "frontend-engineer",
+    "frontend-engineer": "frontend-engineer",
+    "frontend developer": "frontend-engineer",
+    "ui": "frontend-engineer",
+    "client": "frontend-engineer",
+    "test": "test-engineer",
+    "tests": "test-engineer",
+    "tester": "test-engineer",
+    "qa": "test-engineer",
+    "test engineer": "test-engineer",
+    "test-engineer": "test-engineer",
+    "reviewer": "code-reviewer",
+    "code reviewer": "code-reviewer",
+    "code-reviewer": "code-reviewer",
+    "release": "release-engineer",
+    "release engineer": "release-engineer",
+    "release-engineer": "release-engineer",
+}
+
+_TASK_FIELDS = {
+    "files": ("files", "owned_files", "ownedFiles", "paths", "file", "ownership", "scope"),
+    "brief": ("brief", "description", "details", "instructions", "task", "work"),
+    "depends_on": ("depends_on", "dependencies", "dependsOn", "after", "blocked_by"),
+    "checks": ("checks", "check", "verification", "commands"),
+}
+
+
+def _first(raw: dict[str, Any], field: str) -> Any:
+    for key in _TASK_FIELDS[field]:
+        if key in raw and raw[key] not in (None, "", []):
+            return raw[key]
+    return None
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value in (None, ""):
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return list(value)
+    return [value]
+
+
+def _text(value: Any) -> str:
+    """Accept 'a string' or {'description': 'a string'} (models produce both)."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("description", "text", "criterion", "criteria", "name", "title", "statement"):
+            if isinstance(value.get(key), str):
+                return value[key]
+    return str(value)
+
+
+def normalize_role(value: Any) -> str:
+    role = str(value or "").strip().lower().replace("_", "-")
+    return ROLE_ALIASES.get(role, ROLE_ALIASES.get(role.replace("-", " "), role))
+
+
 def from_plan(plan: dict[str, Any], issue: int) -> Contract:
+    """Build a Contract from whatever shape the model actually returned.
+
+    Open-weight models are less reliable about schema than frontier ones, so the
+    field names they invent (`owned_files` for `files`, `dependencies` for
+    `depends_on`, objects instead of strings for criteria) are normalised here.
+    Missing ownership is *not* invented: that task fails validation.
+    """
     if not isinstance(plan, dict):
         raise ContractError("architect plan must be a JSON object")
+
+    raw_tasks = plan.get("tasks") or plan.get("work_items") or plan.get("assignments") or []
+    if isinstance(raw_tasks, dict):
+        raw_tasks = [dict(value, id=key) if isinstance(value, dict) else {"id": key, "title": str(value)}
+                     for key, value in raw_tasks.items()]
+
     tasks = []
-    for raw in plan.get("tasks") or []:
+    for raw in raw_tasks:
         if not isinstance(raw, dict):
             continue
+        files = _as_list(_first(raw, "files"))
         tasks.append(
             Task(
-                id=str(raw.get("id") or f"T{len(tasks) + 1}"),
-                role=str(raw.get("role") or ""),
-                title=str(raw.get("title") or "untitled task"),
-                brief=str(raw.get("brief") or ""),
-                files=[str(f) for f in (raw.get("files") or [])],
-                depends_on=[str(d) for d in (raw.get("depends_on") or [])],
-                checks=[str(c) for c in (raw.get("checks") or [])],
+                id=str(raw.get("id") or raw.get("task_id") or f"T{len(tasks) + 1}"),
+                role=normalize_role(raw.get("role") or raw.get("owner") or raw.get("agent")),
+                title=str(raw.get("title") or raw.get("name") or "untitled task"),
+                brief=_text(_first(raw, "brief") or ""),
+                files=[str(f if not isinstance(f, dict) else f.get("path", "")) for f in files if f],
+                depends_on=[str(d) for d in _as_list(_first(raw, "depends_on"))],
+                checks=[_text(c) for c in _as_list(_first(raw, "checks"))],
             )
         )
+
     return Contract(
         issue=int(plan.get("issue") or issue),
         title=str(plan.get("title") or f"Issue #{issue}"),
         summary=str(plan.get("summary") or ""),
-        acceptance_criteria=[str(c) for c in (plan.get("acceptance_criteria") or [])],
-        shared_contracts=[str(c) for c in (plan.get("shared_contracts") or [])],
+        acceptance_criteria=[_text(c) for c in _as_list(plan.get("acceptance_criteria"))],
+        shared_contracts=[_text(c) for c in _as_list(plan.get("shared_contracts"))],
         tasks=tasks,
-        open_questions=[str(q) for q in (plan.get("open_questions") or [])],
+        open_questions=[_text(q) for q in _as_list(plan.get("open_questions"))],
     )
 
 
