@@ -85,7 +85,9 @@ IMPLEMENTATION_ROLES = ("backend-engineer", "frontend-engineer", "test-engineer"
 SHARED_RULES = """\
 Operating rules for this team:
 - Work only inside your own workspace (a git worktree on your own branch). Never edit another role's files.
-- Read before you write. Match the project's existing style, naming and dependency choices.
+- Read before you write, but read economically: `grep` to locate, then read the relevant range.
+  Turns are budgeted; a worker that reads the whole repository instead of editing will run out.
+- Match the project's existing style, naming and dependency choices.
 - Keep the change as small as the assignment allows. Do not refactor unrelated code.
 - Run the checks you were given; report real exit codes. Never claim a check you did not run.
 - Commit your work with `git -C . add -A && git commit -m "..."` before finishing. Uncommitted work can be lost.

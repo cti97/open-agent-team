@@ -142,6 +142,14 @@ Any role without a `model` inherits `[provider].model`.
 - Long `read_file` results are paginated (`start_line`, `max_lines`); `grep` is usually cheaper
   than reading whole files, and the prompts say so.
 
+## Turn economy
+
+Chatty models spend turns reading. A local 20B model has been observed using 17 of 20 turns
+exploring before its first edit; the same task with a 40-turn budget completed normally. The
+defaults (50 turns for implementers, 400 for the run) are sized for that behaviour. If a role keeps
+ending with `turn limit reached`, raise its `max_turns` rather than the global budget, and check the
+transcript in `.agent/state/issue-N/transcripts/` to see whether it was reading or looping.
+
 ## What actually breaks with small models
 
 | Symptom | Cause | Fix |
