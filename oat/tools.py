@@ -10,6 +10,7 @@ Two rules make six concurrent models safe to run:
 from __future__ import annotations
 
 import fnmatch
+import inspect
 import json
 import os
 import re
@@ -73,8 +74,8 @@ class ToolContext:
         return env
 
     def resolve(self, path: str) -> Path:
-        if not path:
-            raise ToolError("path is required")
+        if path is None or str(path).strip() == "":
+            path = "."  # models routinely send "" for "the workspace root"
         candidate = Path(path)
         if candidate.is_absolute():
             resolved = candidate.resolve()
@@ -469,8 +470,12 @@ def dispatch(ctx: ToolContext, name: str, args: dict[str, Any]) -> ToolResult:
     handler = HANDLERS.get(name)
     if handler is None:
         return ToolResult(f"unknown tool: {name}", is_error=True)
+    # Models add helpful extras (`depth`, `recursive`, `encoding`). Ignoring them costs
+    # nothing; rejecting them costs a turn and teaches the model nothing.
+    allowed = {key for key in inspect.signature(handler).parameters if key != "ctx"}
+    filtered = {key: value for key, value in dict(args or {}).items() if key in allowed}
     try:
-        return ToolResult(handler(ctx, **(args or {})))
+        return ToolResult(handler(ctx, **filtered))
     except TypeError as exc:
         return ToolResult(f"bad arguments for {name}: {exc}", is_error=True)
     except ToolError as exc:

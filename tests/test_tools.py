@@ -93,6 +93,19 @@ def test_dispatch_returns_error_text_instead_of_raising(ctx):
     assert "no such file" in result.content
 
 
+def test_dispatch_ignores_extra_arguments(ctx):
+    """Models pass `depth`, `recursive`, `encoding`; that must not burn a turn."""
+    result = dispatch(ctx, "list_dir", {"path": "src", "depth": 2, "recursive": True})
+    assert not result.is_error
+    assert "app.py" in result.content
+
+
+def test_empty_path_means_the_workspace_root(ctx):
+    """`{"path": ""}` is a common model idiom for the root; resolve it instead of failing."""
+    assert "README.md" in dispatch(ctx, "list_dir", {"path": ""}).content
+    assert "README.md" in dispatch(ctx, "grep", {"pattern": "demo", "path": ""}).content
+
+
 def test_dispatch_reports_unknown_tool(ctx):
     result = dispatch(ctx, "teleport", {})
     assert result.is_error
