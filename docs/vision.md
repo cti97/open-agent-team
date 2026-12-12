@@ -67,7 +67,7 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 
 ## Verified README claims
 
-Checked against the code on 2026-12-12 (142 tests pass; `oat demo` runs end-to-end in ~1.7s):
+Checked against the code on 2026-12-12 (154 tests pass; `oat demo` runs end-to-end in ~1.7s):
 
 | Claim | Verdict | Evidence |
 |---|---|---|
