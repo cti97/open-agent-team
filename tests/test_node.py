@@ -205,3 +205,54 @@ def test_the_report_carries_where_the_token_numbers_came_from(tmp_path, monkeypa
     report = json.loads((repo / ".agent" / "state" / "issue-1" / "report.json").read_text())
     assert report["tokens"]["source"] in {"reported", "unknown"}
     assert "turns" in report["tokens"]
+
+
+# --------------------------------------------------------------------------- #
+# A second attempt: the board requeued it, but it does not say why
+# --------------------------------------------------------------------------- #
+
+
+def test_a_retry_still_asks_by_default(tmp_path, monkeypatch, repo, capsys):
+    """Fail closed: attempt > 1 alone must not approve a contract nobody read."""
+    from oat import cli
+
+    stub = write_gh_stub(tmp_path / "bin")
+    environ, _ = _env(tmp_path, NSM_ATTEMPT="2")
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+
+    code = cli.main(["node", "--repo", str(repo), "--gh", str(stub)])
+    out = capsys.readouterr().out
+    assert code == node.ESCALATE_EXIT
+    assert "NSM-ESCALATE: approve_contract" in out
+
+
+def test_approve_on_retry_completes_the_item(tmp_path, monkeypatch, repo, capsys):
+    """The pairing's opt-in: a command harness cannot see the board's grant, so the
+    operator says out loud that a requeued item carries its approval."""
+    from oat import cli
+
+    stub = write_gh_stub(tmp_path / "bin")
+
+    # attempt 1 escalates and leaves the checkpoint at 'contract'
+    environ, _ = _env(tmp_path, NSM_ATTEMPT="1")
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    assert cli.main(["node", "--repo", str(repo), "--gh", str(stub)]) == node.ESCALATE_EXIT
+
+    # attempt 2, with the operator's flag: resume and deliver
+    environ, _ = _env(tmp_path, NSM_ATTEMPT="2")
+    environ["NSM_RUN_ID"] = "run-10"
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    code = cli.main(["node", "--repo", str(repo), "--gh", str(stub), "--approve-on-retry"])
+    assert code == 0, capsys.readouterr().out
+    assert "phase=delivered" in capsys.readouterr().out
+
+
+def test_a_board_that_states_the_grant_is_believed(tmp_path, monkeypatch, repo):
+    from oat import node as oat_node
+
+    invocation = oat_node.read_invocation({"NSM_BRIEF_FILE": "/dev/null", "NSM_APPROVED": "1"})
+    assert invocation.approved is True
+    assert oat_node.read_invocation({"NSM_BRIEF_FILE": "/dev/null"}).approved is False

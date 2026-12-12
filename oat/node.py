@@ -51,6 +51,10 @@ class Invocation:
     brief_path: Path | None = None
     brief: str = ""
     workdir: Path | None = None
+    #: Set only if the board tells a *harness* that the item was granted (nsm's command
+    #: executor does not, today: the grant goes into the native executor's brief). Kept
+    #: so a future board can say it without oat guessing.
+    approved: bool = False
 
 
 def read_invocation(environ: dict[str, str] | None = None, brief: str | None = None) -> Invocation:
@@ -78,6 +82,7 @@ def read_invocation(environ: dict[str, str] | None = None, brief: str | None = N
         brief_path=path,
         brief=text,
         workdir=Path(env["NSM_WORKDIR"]) if env.get("NSM_WORKDIR") else None,
+        approved=str(env.get("NSM_APPROVED", "")).strip().lower() in ("1", "true", "yes"),
     )
 
 
@@ -119,6 +124,11 @@ def ensure_request(cfg: Config, issue: int, invocation: Invocation) -> Path | No
     return path
 
 
+def _has_checkpoint(cfg: Config, issue: int) -> bool:
+    path = cfg.root / cfg.project.state_dir / f"issue-{issue}" / "checkpoint.json"
+    return path.exists()
+
+
 def usage_payload(report) -> dict[str, int] | None:
     """What to tell the board about spend — or nothing, which it reads as unknown."""
     tokens = getattr(report, "tokens", None) or {}
@@ -156,6 +166,7 @@ def run(
     publish: bool,
     dry_run: bool,
     gh: str,
+    approve_on_retry: bool = False,
     out=print,
 ) -> int:
     prefix = cfg.project.branch_prefix
@@ -170,10 +181,15 @@ def run(
     options = RunOptions(
         issue=issue,
         base=base,
-        yes=yes,
-        # A second attempt at the same item resumes; the checkpoint is on its own ref,
-        # so this works from a different machine as well.
-        resume=bool(invocation.attempt and invocation.attempt > 1),
+        # The board's approval is the operator's answer, but a command harness is not
+        # told it (nsm injects the grant into the native executor's brief only), so the
+        # operator opts in: attempt > 1 means the item came back, which the board only
+        # does after a grant or a lost lease. Both are "a human or the clock said go".
+        yes=yes or invocation.approved or (approve_on_retry and invocation.attempt > 1),
+        # A second attempt resumes when there is something to resume: the checkpoint is
+        # on its own ref, so this works from a different machine too. A retry that died
+        # before writing one starts cleanly instead of refusing to run.
+        resume=bool(invocation.attempt and invocation.attempt > 1 and _has_checkpoint(cfg, issue)),
         publish=publish,
         dry_run=dry_run,
     )

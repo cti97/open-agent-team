@@ -53,8 +53,9 @@ manager, a job scheduler, a human), oat is a **worker** instead, and its own que
 the way:
 
 ```bash
-nsm agent run --executor command --harness oat --repo /srv/oat \
-  --run-cmd 'oat node --repo /srv/work/checkout'
+NSM_NODE_TOKEN=… nsm agent run --node <node_id> --provides harness:oat --reach host \
+  --sandbox-root /srv/nsm-runs --executor command --harness oat \
+  --run-cmd '/srv/oat/.venv/bin/oat node --repo /srv/work/checkout'
 ```
 
 | the board gives | oat does |
@@ -66,6 +67,12 @@ nsm agent run --executor command --harness oat --repo /srv/oat \
 
 Exit codes: `0` delivered, `75` a human must decide (`NSM-ESCALATE: approve_contract | …`), `1`
 failed. No node token is read or needed.
+
+**The approval a harness cannot see.** nsm grants the item and injects the grant into its built-in
+executor's brief; a command harness is told only `NSM_ATTEMPT`. So `oat node` fails closed by
+default (attempt > 1 still escalates), and `--approve-on-retry` is the operator's statement that a
+requeued item carries the board's approval. Both requeue paths — a grant and a lost lease — look
+identical from inside the harness, which is why the flag is explicit rather than assumed.
 
 **Two coordinators, one item, is a bug.** `oat node` refuses to start when a live oat queue claim
 exists on the issue; the reverse is a human's job (`oat release --issue N --force`).

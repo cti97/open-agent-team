@@ -154,8 +154,10 @@ follow-ups, so the team cannot flood its own backlog.
 board can coordinate many repos and many runners while oat stays the thing that publishes:
 
 ```bash
-nsm agent run --executor command --harness oat --repo /srv/oat \
-  --run-cmd 'oat node --repo /srv/work/checkout'
+NSM_NODE_TOKEN=… nsm agent run --board http://127.0.0.1:8081 --node <node_id> \
+  --provides harness:oat --reach host --sandbox-root /srv/nsm-runs \
+  --executor command --harness oat \
+  --run-cmd '/srv/oat/.venv/bin/oat node --repo /srv/work/checkout --approve-on-retry'
 ```
 
 The contract is nsm's `command` executor, unchanged:
@@ -173,6 +175,16 @@ approve_contract | …`), anything else failed. No node token is needed, and oat
 **One coordinator at a time.** The board owns the claim; `oat node` refuses to start if an oat
 queue claim exists on the same issue, because two coordinators on one item is duplicate work with
 extra steps. Use `oat run --next` for a standalone fleet, `oat node` under a board.
+
+**Why `--approve-on-retry` is there.** An approval on the board answers *"should this item
+proceed?"*. nsm does not pass that grant to a harness — it goes into its built-in executor's brief,
+where a harness cannot see it — so a command harness has no way to know it was granted. Without the
+flag, oat fails closed and escalates again, which loops: approve → escalate → approve. With it,
+`attempt > 1` counts as the operator's approval. Both requeue paths (a grant, a lost lease) look the
+same from inside the harness, so the flag is a statement about your board: *a requeued item carries
+its approval*. If a stale lease must not approve a contract, leave the flag off and approve the
+contract out of band with `oat approve --issue N` — that commit-bound approval is what the pipeline
+actually reads.
 
 ## The six roles
 

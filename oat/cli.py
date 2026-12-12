@@ -435,6 +435,7 @@ def cmd_node(args) -> int:
         return oat_node.run(
             cfg, invocation, provider=build_provider(cfg), issue=issue, base=args.base,
             yes=args.yes, publish=not args.no_publish, dry_run=args.dry_run, gh=args.gh,
+            approve_on_retry=args.approve_on_retry,
         )
     except oat_node.NodeError as exc:
         log.error(str(exc))
@@ -579,6 +580,11 @@ def build_parser() -> argparse.ArgumentParser:
     node.add_argument("--brief", help="read the brief from this file instead of $NSM_BRIEF_FILE")
     node.add_argument("--base", help="base branch (default: [project].base_branch)")
     node.add_argument("--yes", action="store_true", help="auto-approve the contract")
+    node.add_argument(
+        "--approve-on-retry", action="store_true",
+        help="treat attempt > 1 as the operator's approval (the board requeues only after "
+             "a grant or a lost lease, and does not tell a command harness which)",
+    )
     node.add_argument("--no-publish", action="store_true")
     node.add_argument("--dry-run", action="store_true")
     node.add_argument("--gh", default="gh")
