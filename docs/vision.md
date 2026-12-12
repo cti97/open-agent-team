@@ -67,7 +67,7 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 
 ## Verified README claims
 
-Checked against the code on 2026-12-12 (102 tests pass; `oat demo` runs end-to-end in ~1.7s):
+Checked against the code on 2026-12-12 (125 tests pass; `oat demo` runs end-to-end in ~1.7s):
 
 | Claim | Verdict | Evidence |
 |---|---|---|
@@ -76,6 +76,8 @@ Checked against the code on 2026-12-12 (102 tests pass; `oat demo` runs end-to-e
 | Parallel batch per dependency level, then integration | ✅ | `oat/pipeline.py` `phase_build`: ready-set by dependencies, `ThreadPoolExecutor`, cherry-pick in dependency order. |
 | Deterministic checks + two independent judgements + repair loop bound to candidate SHA | ✅ | `oat/verify.py` `run_checks` (real subprocess, exit codes); test-engineer runs `allow_write=False` and dirt is reverted; repair loop raises at `max_repairs`. |
 | Repair cycles ≤ 2 | ✅ | `oat/config.py` `Limits.max_repair_cycles = 2`, enforced in `phase_verify`. |
+| Held-out checks authored before the build, invisible to builders | ✅ | `oat/holdouts.py`: authored in `phase_contract` from the issue text, stored in `.agent/holdouts/` + `refs/heads/ai-team/holdouts/issue-N`, never rendered into the contract (`tests/test_holdouts.py` asserts it), run in `phase_verify`; repair sees a name and exit code only; `git fetch`/`ls-remote`/`archive` refused to workers. |
+| A malformed held-out check cannot grade (or blame) the build | ✅ | `holdouts.malformed_reason`: exit 127 or a `SyntaxError` whose last traceback frame is `<string>` stops the run as a contract defect; a project-side `SyntaxError` still routes a repair. |
 | Evidence collected from git, not the model's word | ✅ | `git diff --name-only` + `git rev-list` (`oat/gitutils.py`), ownership check via `ownership_violations`, per-criterion evidence in `.agent/state/issue-N/`. |
 | Deliver: preflight → evidence PR body → push → draft PR → verify what GitHub received | ✅ | `oat/deliver.py`: `gh pr create --draft`, then `gh pr view` re-checks `isDraft` / `headRefOid` / base. |
 | Checkpoints on their own ref; resume without duplicating delivery | ✅ | `oat/state.py`: git plumbing pushes `refs/heads/ai-team/state/issue-N`; `create_or_update_pr` edits an existing PR instead of duplicating. |
