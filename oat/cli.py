@@ -582,8 +582,9 @@ def build_parser() -> argparse.ArgumentParser:
     node.add_argument("--yes", action="store_true", help="auto-approve the contract")
     node.add_argument(
         "--approve-on-retry", action="store_true",
-        help="treat attempt > 1 as the operator's approval (the board requeues only after "
-             "a grant or a lost lease, and does not tell a command harness which)",
+        help="fallback for a board that does not send NSM_APPROVED_ACTION: treat attempt > 1 "
+             "as the operator's approval (a requeue can be a grant or a lost lease, so this "
+             "is opt-in)",
     )
     node.add_argument("--no-publish", action="store_true")
     node.add_argument("--dry-run", action="store_true")

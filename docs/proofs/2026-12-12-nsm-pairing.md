@@ -53,3 +53,16 @@ One item was filed the way an operator files work:
   harness would need a 300 s reaper window. The code path is `attempt > 1`, and the flag's
   documentation states the tradeoff instead of testing it.
 - Real spend: both runs are `unknown`, so `cost_estimate` stays 0 by design.
+
+## Follow-up (2026-12-12, same day): the grant is visible
+
+The gap in finding 2 was fixed on the board side the same day. nsm's command executor now exports
+`NSM_APPROVED_ACTION` and `NSM_APPROVED_NOTE` on the claim that consumes a grant — the action, not
+a bare boolean, because a grant names exactly one action. `oat node` compares the action with
+`approve_contract`; a grant for another action is a refusal, and a claim with no grant at all (a
+lost lease) fails closed. `--approve-on-retry` stays as a fallback for a board that cannot send the
+action, but under nsm it is no longer needed; the two requeue paths no longer look identical from
+inside the harness. The live confirmation is in the nsm repo's
+`docs/superpowers/proofs/2026-12-12-oat-node-harness-proof.md`: attempt 1 parked, the operator
+approved, attempt 2 printed `approval=approve_contract note=approved in the proof` and finished
+`done`, with both runs recorded `unknown`.

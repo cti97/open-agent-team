@@ -256,3 +256,57 @@ def test_a_board_that_states_the_grant_is_believed(tmp_path, monkeypatch, repo):
     invocation = oat_node.read_invocation({"NSM_BRIEF_FILE": "/dev/null", "NSM_APPROVED": "1"})
     assert invocation.approved is True
     assert oat_node.read_invocation({"NSM_BRIEF_FILE": "/dev/null"}).approved is False
+
+
+# --------------------------------------------------------------------------- #
+# The grant is action-scoped: only the action this harness asks for answers
+# --------------------------------------------------------------------------- #
+
+
+def test_the_action_grant_is_read():
+    from oat import node as oat_node
+
+    invocation = oat_node.read_invocation({
+        "NSM_BRIEF_FILE": "/dev/null",
+        "NSM_APPROVED_ACTION": node.CONTRACT_ACTION,
+    })
+    assert invocation.approved_action == node.CONTRACT_ACTION
+    assert oat_node.read_invocation({"NSM_BRIEF_FILE": "/dev/null"}).approved_action == ""
+
+
+def test_a_grant_for_another_action_still_asks(tmp_path, monkeypatch, repo, capsys):
+    """An approval to file an item is not an approval to change a contract."""
+    from oat import cli
+
+    write_gh_stub(tmp_path / "bin")
+    environ, _ = _env(tmp_path, NSM_APPROVED_ACTION="file_item")
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+
+    code = cli.main(["node", "--repo", str(repo)])
+    out = capsys.readouterr().out
+    assert code == node.ESCALATE_EXIT, out
+    assert "NSM-ESCALATE: approve_contract" in out
+
+
+def test_the_action_grant_completes_the_item(tmp_path, monkeypatch, repo, capsys):
+    """The board's own grant replaces --approve-on-retry: attempt 2 carries the action."""
+    from oat import cli
+
+    stub = write_gh_stub(tmp_path / "bin")
+
+    environ, _ = _env(tmp_path, NSM_ATTEMPT="1")
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    assert cli.main(["node", "--repo", str(repo), "--gh", str(stub)]) == node.ESCALATE_EXIT
+
+    environ, _ = _env(
+        tmp_path, NSM_ATTEMPT="2", NSM_RUN_ID="run-11",
+        NSM_APPROVED_ACTION=node.CONTRACT_ACTION,
+    )
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    code = cli.main(["node", "--repo", str(repo), "--gh", str(stub)])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "phase=delivered" in out

@@ -157,7 +157,7 @@ board can coordinate many repos and many runners while oat stays the thing that 
 NSM_NODE_TOKEN=… nsm agent run --board http://127.0.0.1:8081 --node <node_id> \
   --provides harness:oat --reach host --sandbox-root /srv/nsm-runs \
   --executor command --harness oat \
-  --run-cmd '/srv/oat/.venv/bin/oat node --repo /srv/work/checkout --approve-on-retry'
+  --run-cmd '/srv/oat/.venv/bin/oat node --repo /srv/work/checkout'
 ```
 
 The contract is nsm's `command` executor, unchanged:
@@ -166,6 +166,7 @@ The contract is nsm's `command` executor, unchanged:
 |---|---|
 | `NSM_BRIEF_FILE` (0600, inside the run's own directory) | reads it; if the repo is file-sourced and has no request file, writes the brief as `docs/work-items/issue-<n>.request.md` |
 | `NSM_TITLE` / brief naming `#123` | picks the issue (or pass `--issue`) |
+| `NSM_APPROVED_ACTION` / `NSM_APPROVED_NOTE` (when the claim carries a grant) | approves the contract only if the action is `approve_contract`; a grant for another action is a refusal, and no grant at all (a lost-lease retry) fails closed |
 | `NSM_ATTEMPT` > 1 | resumes from the checkpoint instead of restarting |
 | `NSM_WORKDIR` | writes `NSM_USAGE.json` there — **only** when the endpoint reported usage; otherwise it writes nothing, and the board records `unknown`, never `0` |
 
@@ -176,15 +177,18 @@ approve_contract | …`), anything else failed. No node token is needed, and oat
 queue claim exists on the same issue, because two coordinators on one item is duplicate work with
 extra steps. Use `oat run --next` for a standalone fleet, `oat node` under a board.
 
-**Why `--approve-on-retry` is there.** An approval on the board answers *"should this item
-proceed?"*. nsm does not pass that grant to a harness — it goes into its built-in executor's brief,
-where a harness cannot see it — so a command harness has no way to know it was granted. Without the
-flag, oat fails closed and escalates again, which loops: approve → escalate → approve. With it,
-`attempt > 1` counts as the operator's approval. Both requeue paths (a grant, a lost lease) look the
-same from inside the harness, so the flag is a statement about your board: *a requeued item carries
-its approval*. If a stale lease must not approve a contract, leave the flag off and approve the
-contract out of band with `oat approve --issue N` — that commit-bound approval is what the pipeline
-actually reads.
+**The grant is action-scoped.** An approval on the board names one action, so nsm exports the
+`action` (and the operator's note) to a command harness instead of a bare "approved" boolean. `oat
+node` compares it with `approve_contract`; an approval for `file_item`, say, is a refusal, and a
+requeued item that carries no grant at all — a lost lease — escalates again. That is the fail-closed
+answer, and it is why attempt count alone is never treated as permission.
+
+**`--approve-on-retry` is a fallback for a board that cannot send the grant.** It treats `attempt >
+1` as the operator's approval, but both requeue paths (a grant, a lost lease) look identical from
+inside the harness; use it only when the board has no `NSM_APPROVED_ACTION` to offer. With nsm's
+command executor, leave it off. If a stale lease must not approve a contract, approve the contract
+out of band with `oat approve --issue N` — that commit-bound approval is what the pipeline actually
+reads.
 
 ## The six roles
 

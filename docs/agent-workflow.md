@@ -62,17 +62,19 @@ NSM_NODE_TOKEN=… nsm agent run --node <node_id> --provides harness:oat --reach
 |---|---|
 | `NSM_BRIEF_FILE` (0600, in the run's own directory) | reads it; for a file-sourced repo with no request file, writes the brief as `docs/work-items/issue-<n>.request.md` |
 | `NSM_TITLE`/brief containing `#123` (or `--issue`) | picks the issue |
+| `NSM_APPROVED_ACTION` / `NSM_APPROVED_NOTE` (when the claim carries a grant) | approves only if the action is `approve_contract`; another action is a refusal, and no grant at all (a lost lease) fails closed |
 | `NSM_ATTEMPT` > 1 | resumes from the checkpoint (the ref makes this machine-independent) |
 | `NSM_WORKDIR` | `NSM_USAGE.json` only when the endpoint reported usage; otherwise nothing, which the board records as `unknown` |
 
 Exit codes: `0` delivered, `75` a human must decide (`NSM-ESCALATE: approve_contract | …`), `1`
 failed. No node token is read or needed.
 
-**The approval a harness cannot see.** nsm grants the item and injects the grant into its built-in
-executor's brief; a command harness is told only `NSM_ATTEMPT`. So `oat node` fails closed by
-default (attempt > 1 still escalates), and `--approve-on-retry` is the operator's statement that a
-requeued item carries the board's approval. Both requeue paths — a grant and a lost lease — look
-identical from inside the harness, which is why the flag is explicit rather than assumed.
+**The grant is action-scoped.** nsm exports the action the operator approved (with their note) on
+the claim that consumes the grant. `oat node` compares that action with `approve_contract`; an
+approval for a different action is a refusal, not a permission, and a requeued item that carries no
+grant — a lost lease — escalates again. That is the fail-closed answer. `--approve-on-retry` is a
+fallback for a board that cannot send the action at all; it treats `attempt > 1` as approval, and
+cannot distinguish a grant from a lost lease, so leave it off when the board exports the grant.
 
 **Two coordinators, one item, is a bug.** `oat node` refuses to start when a live oat queue claim
 exists on the issue; the reverse is a human's job (`oat release --issue N --force`).

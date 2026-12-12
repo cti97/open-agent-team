@@ -4,7 +4,14 @@ nsm's `command` executor (M8) starts a harness in an empty per-run directory wit
 
     PATH, HOME, NSM_ITEM_ID, NSM_RUN_ID, NSM_TITLE, NSM_WORKDIR, NSM_BRIEF_FILE, NSM_ATTEMPT
 
-and reads the outcome as:
+and, when the claim carries a human's answer, the grant's action and note:
+
+    NSM_APPROVED_ACTION, NSM_APPROVED_NOTE
+
+The grant is action-scoped on purpose: a grant names one action, so `oat node` compares it
+with `approve_contract` and ignores a grant for anything else. A requeue after a lost lease
+carries no grant at all, which is how this harness can fail closed instead of guessing from
+`NSM_ATTEMPT`. The outcome is read as:
 
     exit 0    finished
     exit 75   asks a human  (stdout scanned for "NSM-ESCALATE: <action> | <reason>")
@@ -31,6 +38,8 @@ from .pipeline import ApprovalRequired, Pipeline, PipelineError, RunOptions
 
 ESCALATE_EXIT = 75
 USAGE_FILE = "NSM_USAGE.json"
+#: The one action this harness asks a board to approve: the contract gate.
+CONTRACT_ACTION = "approve_contract"
 
 ISSUE_PATTERNS = (
     re.compile(r"\bissue[- ]?#?(\d+)\b", re.IGNORECASE),
@@ -51,9 +60,11 @@ class Invocation:
     brief_path: Path | None = None
     brief: str = ""
     workdir: Path | None = None
-    #: Set only if the board tells a *harness* that the item was granted (nsm's command
-    #: executor does not, today: the grant goes into the native executor's brief). Kept
-    #: so a future board can say it without oat guessing.
+    #: The board's grant, as the action it names. nsm exports NSM_APPROVED_ACTION (and
+    #: NSM_APPROVED_NOTE) on the claim that consumes a grant; a harness must compare the
+    #: action, because a grant for a different action is a refusal, not a permission.
+    approved_action: str = ""
+    #: Legacy: a board that knows only "approved yes/no". Used only when no action is named.
     approved: bool = False
 
 
@@ -82,6 +93,7 @@ def read_invocation(environ: dict[str, str] | None = None, brief: str | None = N
         brief_path=path,
         brief=text,
         workdir=Path(env["NSM_WORKDIR"]) if env.get("NSM_WORKDIR") else None,
+        approved_action=env.get("NSM_APPROVED_ACTION", "").strip(),
         approved=str(env.get("NSM_APPROVED", "")).strip().lower() in ("1", "true", "yes"),
     )
 
@@ -181,11 +193,16 @@ def run(
     options = RunOptions(
         issue=issue,
         base=base,
-        # The board's approval is the operator's answer, but a command harness is not
-        # told it (nsm injects the grant into the native executor's brief only), so the
-        # operator opts in: attempt > 1 means the item came back, which the board only
-        # does after a grant or a lost lease. Both are "a human or the clock said go".
-        yes=yes or invocation.approved or (approve_on_retry and invocation.attempt > 1),
+        # A grant is action-scoped: only "approve_contract" answers the question this run
+        # asks. A bare NSM_APPROVED is a legacy board that named no action, so it may
+        # answer; a requeued item with no grant at all (a lost lease) gets nothing and
+        # escalates again, which is the fail-closed answer.
+        yes=(
+            yes
+            or invocation.approved_action == CONTRACT_ACTION
+            or (invocation.approved and not invocation.approved_action)
+            or (approve_on_retry and invocation.attempt > 1)
+        ),
         # A second attempt resumes when there is something to resume: the checkpoint is
         # on its own ref, so this works from a different machine too. A retry that died
         # before writing one starts cleanly instead of refusing to run.
@@ -197,7 +214,7 @@ def run(
     try:
         report = pipeline.run()
     except ApprovalRequired as exc:
-        out(escalate("approve_contract", str(exc)))
+        out(escalate(CONTRACT_ACTION, str(exc)))
         _write_usage(invocation, None, out)
         return ESCALATE_EXIT
     except PipelineError as exc:
