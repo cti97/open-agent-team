@@ -54,14 +54,14 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 
 | Vision element | Status | Where it lives / what is missing |
 |---|---|---|
-| Split + queue (approved contract, dependency order) | **Partial** | `oat/contract.py` + `phase_contract`: the Architect drafts a contract with disjoint file ownership, validated dependency order, and an approval gate (`oat approve`). Missing: a cross-issue queue and splitting release intent into linked issues. |
-| Pick + claim | **Planned** | One issue per run is enforced by the per-issue workflow concurrency group; exclusive claims across a fleet and durable counters do not exist. |
+| Split + queue (approved contract, dependency order) | **Partial** | `oat/contract.py` + `phase_contract`: the Architect drafts a contract with disjoint file ownership, validated dependency order, and an approval gate (`oat approve`). `oat/queue.py` lists open `ai-team` issues with a reason per issue. Missing: splitting release intent into linked, dependency-ordered issues. |
+| Pick + claim | **Done** | `oat/queue.py`: the claim is a ref *creation* (`refs/heads/ai-team/claims/issue-N`), which the server grants to one writer only — no coordinator and no check-then-write race (`tests/test_queue.py::test_ref_creation_is_atomic_even_without_the_precheck`). Stale claims expire and are reported; a human can force-release. |
 | Build (parallel, isolated) | **Done** | `phase_build`: parallel batches per dependency level, one worktree + branch per task from a single recorded SHA (`oat/worktree.py`), cherry-pick integration that aborts on conflict instead of guessing (`oat/integrate.py`). |
 | App validation (hidden holdouts) | **Done** | `oat/holdouts.py`: the Architect authors 2–4 shell checks with the contract, stored in `refs/heads/ai-team/holdouts/issue-N` + a gitignored local file, never rendered into the contract. `phase_verify` runs them in the detached checkout; a failure reaches repair as a name and exit code only. Remaining gap: the criteria still originate from the same Architect, so a wrong criterion is a wrong holdout — a human approving the contract is the check on that. |
 | Code review (evidence-bound) | **Done** | `oat/verify.py::_review`: read-only reviewer, verdict bound to the candidate SHA (a cited mismatch is flagged), findings routed to the owning role (`route_findings`). |
 | Merge + output | **Done (conservative by design)** | `oat/deliver.py`: preflight (clean tree, HEAD == verified SHA, checks green, verdict PASS) → evidence PR body → `gh pr create --draft` → re-verify what GitHub actually received (`isDraft`, `headRefOid`, base). The team never merges; the human merge is the acceptance gate. |
-| Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Missing: a per-attempt retry counter with the "3 failed tries → ask owner" ladder; a build failure aborts immediately. |
-| Parallelism through isolation (fleet) | **Partial** | Isolation is done (worktrees per task); fleet-level claims and durable counters are not. The tool is explicitly one issue at a time. |
+| Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Across runs, `oat/queue.py` keeps a durable attempt counter on `refs/heads/ai-team/counters/issue-N` and labels `ai-team/escalated` at `[queue].max_attempts`. Missing: a per-*task* retry ladder inside one run (a build failure still aborts immediately). |
+| Parallelism through isolation (fleet) | **Done (claims); policy is FIFO** | Isolation is per task (worktrees); a fleet is now safe because the claim is atomic and the counters are remote. `.github/workflows/ai-team-queue.yml` runs two shards that race on purpose. Missing: any distribution policy beyond lowest issue number. |
 | Closed feedback | **Planned** | No path yet from merged-PR or staging feedback back into new issues. |
 | Release tail (staging → accept + promote → production) | **Planned** | The pipeline stops at the draft PR. The release tail is deliberately out of scope for this repository today. |
 
@@ -104,10 +104,12 @@ The seams for the next steps already exist in the codebase:
    reach a repair agent as a name and exit code. `phase_verify`'s detached worktree was the seam,
    as predicted. What remains is the *human* half: approving a contract also approves its holdouts
    (`oat holdouts --issue N`), and a criterion that is wrong in the contract is wrong in the check.
-3. **Queue + claims across issues** — issue label + atomic claim + durable counter, turning the
-   "one issue at a time" limit into a fleet primitive. Nothing in the codebase has moved toward
-   this yet; `state.py`'s per-issue ref naming is the nearest seam.
+3. ✅ **Queue + claims across issues** (done, verified): `oat queue` / `oat run --next`, an atomic
+   claim per issue on its own ref, a durable attempt counter, and escalation at the cap. What
+   remains is *policy* — priority, assignment by capability, splitting one release intent into
+   several linked issues — none of which the loop needs to be safe.
 4. **Closed feedback** — merged-PR and staging feedback becomes new issues that re-enter the loop.
+   The queue now exists to receive them; nothing writes to it yet.
 5. **Release tail** — staging → accept + promote → production with rollback ownership. Most
    organization-specific, so it comes last.
 

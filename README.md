@@ -113,6 +113,25 @@ oat run --issue 123              # build → integrate → verify → draft PR
 Nothing is pushed and no PR is opened until the checks pass and the review returns `PASS`.
 `--no-publish` stops after verification; `--yes` skips the approval gate for unattended runs.
 
+## The queue
+
+Label the issues the team may work (`ai-team` by default) and let workers take them:
+
+```bash
+oat queue                        # ready / claimed / resumable / escalated, with the reason
+oat run --next                   # claim the next ready issue and run it
+```
+
+A claim is a **git ref creation** — `refs/heads/ai-team/claims/issue-N`. The server accepts
+exactly one writer, so ten runners can start at the same second and one wins; the rest move on to
+the next issue instead of doubling the work. Attempts live on their own ref
+(`ai-team/counters/issue-N`), which means a crash or a different machine cannot reset the retry
+ladder: `max_attempts` (3 by default) failures and the issue is labelled `ai-team/escalated` and
+stops being handed out until a human runs `oat release --issue N --reset`.
+
+A stale claim (a runner that died) expires after `claim_ttl_minutes` and is reported as `stale`;
+`oat release --issue N --force` takes it back. The claim never blocks a person.
+
 ## The six roles
 
 | Role | Tools | Can write | Job |
@@ -184,9 +203,13 @@ is graded on.
 oat init                 write oat.toml, ignore .agent/
 oat doctor               probe git, gh, endpoint, model, tool calling, checks
 oat models               list models the endpoint serves
+oat queue                what is runnable, claimed, stale or escalated — and why
+oat claim --issue N      take an issue so no other worker picks it up
+oat release --issue N    give it back (--force breaks a stale claim, --reset clears attempts)
 oat contract --issue N   Architect drafts the contract (stops for approval)
 oat approve --issue N    approve or --revoke the contract
 oat run --issue N        full pipeline; --resume, --yes, --no-publish, --dry-run
+oat run --next           claim the next ready issue from the queue and run it
 oat status --issue N     print the checkpoint
 oat holdouts --issue N   show the held-out checks a worker never sees
 oat clean --issue N      remove agent worktrees (--state also drops checkpoints)

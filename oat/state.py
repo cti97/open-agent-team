@@ -105,11 +105,15 @@ def _git(repo: Path, args: list[str], stdin: str | None = None) -> str:
 
 
 def push_file_ref(repo: Path, ref: str, file_name: str, content: bytes,
-                  message: str, remote: str = "origin") -> tuple[bool, str]:
+                  message: str, remote: str = "origin", force: bool = True) -> tuple[bool, str]:
     """Write one file as a one-file commit and push it to its own ref.
 
     Metadata lives on a ref of its own: it never mixes into the verified branch,
     and a fresh clone can recover it without a runner's disk.
+
+    `force=False` makes the push a *create*, which git performs atomically: if the
+    ref already exists the server rejects it. That is how a claim on an issue is
+    made unique across a fleet without a lock service.
     """
     try:
         scratch = Path(repo) / ".agent" / "refs"
@@ -119,9 +123,17 @@ def push_file_ref(repo: Path, ref: str, file_name: str, content: bytes,
         blob = _git(repo, ["git", "hash-object", "-w", str(file_path)])
         tree = _git(repo, ["git", "mktree"], stdin=f"100644 blob {blob}\t{file_name}\n")
         commit = _git(repo, ["git", "commit-tree", tree, "-m", message])
-        _git(repo, ["git", "push", remote, f"+{commit}:{ref}"])
+        _git(repo, ["git", "push", remote, f"{'+' if force else ''}{commit}:{ref}"])
         return True, commit
     except Exception as exc:  # noqa: BLE001 - state push is best effort
+        return False, str(exc)
+
+
+def delete_ref(repo: Path, ref: str, remote: str = "origin") -> tuple[bool, str]:
+    try:
+        _git(repo, ["git", "push", remote, f":{ref}"])
+        return True, "deleted"
+    except Exception as exc:  # noqa: BLE001
         return False, str(exc)
 
 

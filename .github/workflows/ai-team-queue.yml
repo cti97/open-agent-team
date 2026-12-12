@@ -1,0 +1,48 @@
+name: AI team (queue)
+
+# Several shards wake up together and race for the same issues on purpose:
+# claims are git ref creations, so exactly one shard wins each issue and the rest
+# fall through to the next one. No concurrency group is needed — the claim is the
+# lock, and it is held on the remote rather than in the runner's memory.
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "number of parallel workers"
+        default: "2"
+  schedule:
+    - cron: "*/30 * * * *"
+
+jobs:
+  fleet:
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        shard: ["1", "2"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install -U pip
+          python -m pip install -e .
+
+      - name: Take one issue
+        env:
+          OAT_BASE_URL: http://127.0.0.1:11434/v1
+          OAT_MODEL: ${{ vars.OAT_MODEL || 'qwen3-coder:30b' }}
+          OAT_OWNER: ${{ github.run_id }}-shard${{ matrix.shard }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          oat queue
+          oat run --next --yes --gh gh

@@ -41,6 +41,7 @@ must commit, must report its SHA, and must stop after two repair cycles. So thos
 | `holdouts.py` | Held-out checks: parse, validate, store, run | The builder never sees the check it is graded on |
 | `deliver.py` | PR body, push, draft PR, read-back | Publish only if clean + SHA matches + checks pass + review PASS |
 | `state.py` | Checkpoints, resume, remote state ref | State is separate from verified code, survives a lost runner |
+| `queue.py` | Claims, attempt counters, which issue runs next | One claim per issue across a fleet; failures are counted remotely |
 | `pipeline.py` | Phase orchestration, repair loop | Approval is bound to a commit; repair cycles are bounded |
 
 ## The contract is the whole trick

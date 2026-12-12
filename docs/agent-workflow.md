@@ -23,6 +23,28 @@ invents requirements to keep moving.
   recorded SHA within a batch.
 - Worktrees live under `.agent/worktrees/issue-<n>/` and are gitignored.
 - The integration branch is never force-pushed. If it drifted, resume instead of resetting.
+- Claims: `ai-team/claims/issue-<n>` (one ref per issue, created atomically). Counters:
+  `ai-team/counters/issue-<n>`.
+
+## Who works on what
+
+`oat run --next` is the fleet entry point. It claims, runs, and then either releases the claim
+(success) or bumps the attempt counter and releases it (failure). The claim is a ref *creation*:
+`git push <sha>:refs/heads/ai-team/claims/issue-<n>` without force succeeds once, so concurrent
+workers cannot both take the same issue. No coordinator, no lock file on disk.
+
+| State (`oat queue`) | Meaning | Who moves it |
+|---|---|---|
+| `ready` | approved contract, nothing built, no claim | any worker (`oat run --next`) |
+| `claimed` | a live claim, younger than `claim_ttl_minutes` | the holder, on finish |
+| `stale` | claim older than the TTL: the runner probably died | a human (`oat release --force`) |
+| `resumable` | stopped mid-run (`build`/`integrated`) | a human (`oat run --issue n --resume`) |
+| `needs-contract` / `needs-approval` | not runnable yet | a human |
+| `delivered` | draft PR open, waiting for merge | a human |
+| `escalated` | `max_attempts` failed runs, or the label is present | a human (`oat release --reset`) |
+
+Mid-run states are deliberately *not* handed to another worker: a half-built integration branch is
+a judgement call, not a queue item.
 
 ## Checkpoints
 

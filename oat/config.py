@@ -85,6 +85,14 @@ class Limits:
 
 
 @dataclass
+class QueueConfig:
+    label: str = "ai-team"
+    escalated_label: str = "ai-team/escalated"
+    max_attempts: int = 3
+    claim_ttl_minutes: int = 120
+
+
+@dataclass
 class ProjectConfig:
     base_branch: str = "main"
     branch_prefix: str = "ai-team"
@@ -101,6 +109,7 @@ class Config:
     roles: dict[str, RoleConfig] = field(default_factory=dict)
     limits: Limits = field(default_factory=Limits)
     project: ProjectConfig = field(default_factory=ProjectConfig)
+    queue: QueueConfig = field(default_factory=QueueConfig)
     root: Path = field(default_factory=Path.cwd)
     mock_script: Path | None = None
 
@@ -174,6 +183,13 @@ def load_config(path: str | Path | None = None, root: Path | None = None) -> Con
         elif hasattr(project, key):
             setattr(project, key, value)
 
+    queue = QueueConfig()
+    for key, value in (raw.get("queue") or {}).items():
+        if hasattr(queue, key):
+            setattr(queue, key, value)
+    if queue.max_attempts < 1:
+        raise ConfigError("queue.max_attempts must be at least 1")
+
     # Environment overrides keep one oat.toml portable across a laptop, a GPU box
     # and CI (the workflows set these instead of rewriting the file).
     for env_key, attribute in (("OAT_BASE_URL", "base_url"), ("OAT_MODEL", "model"),
@@ -194,6 +210,7 @@ def load_config(path: str | Path | None = None, root: Path | None = None) -> Con
         roles=roles,
         limits=limits,
         project=project,
+        queue=queue,
         root=root,
         mock_script=mock_script,
     )
@@ -249,6 +266,13 @@ base_branch = "main"
 branch_prefix = "ai-team"
 worktree_dir = ".agent/worktrees"
 state_dir = ".agent/state"
+
+# The queue: which issues the fleet may pick up, and how often it may fail.
+[queue]
+label = "ai-team"                 # open issues with this label are in the queue
+escalated_label = "ai-team/escalated"
+max_attempts = 3                  # failed runs before an issue is escalated to a human
+claim_ttl_minutes = 120           # a claim older than this is reported as stale
 
 # Commands the verifier runs on the integrated commit. These are the checks the
 # team is accountable for; the Test Engineer also exercises the acceptance criteria.

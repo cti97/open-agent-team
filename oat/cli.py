@@ -164,6 +164,19 @@ def cmd_approve(args) -> int:
         return 1
     contract = set_approved(path, not args.revoke)
     print(f"approved={str(contract.approved).lower()}  {path}")
+    state_path = cfg.root / cfg.project.state_dir / f"issue-{args.issue}" / "checkpoint.json"
+    if state_path.exists():
+        from .state import Checkpoint, StateStore
+
+        store = StateStore(cfg.root / cfg.project.state_dir)
+        checkpoint = store.load(args.issue)
+        if checkpoint and checkpoint.phase in ("contract", "approved") and checkpoint.phase != (
+            "approved" if contract.approved else "contract"
+        ):
+            checkpoint.advance("approved" if contract.approved else "contract",
+                               approved=contract.approved)
+            store.save(checkpoint)
+            print(f"checkpoint moved to '{checkpoint.phase}'")
     worktree = _integration_worktree(cfg.root, args.issue, cfg)
     if worktree.exists():
         from .gitutils import commit_all
@@ -177,11 +190,68 @@ def cmd_approve(args) -> int:
 
 def cmd_run(args) -> int:
     cfg = _config(args.config)
+    if args.next and args.issue is not None:
+        log.error("use either --issue or --next, not both")
+        return 1
+    if not args.next and args.issue is None:
+        log.error("pass --issue N, or --next to take the next ready issue from the queue")
+        return 1
+
+    claimed: int | None = None
+    if args.next:
+        from . import queue as oat_queue
+
+        item = oat_queue.next_issue(cfg)
+        if item is None:
+            print(oat_queue.render(oat_queue.inspect(cfg), cfg.queue.max_attempts))
+            return 1
+        owner = args.owner or oat_queue.default_owner()
+        ok, detail = oat_queue.claim(
+            cfg.root, item.issue, cfg.project.branch_prefix,
+            owner=owner, ttl_minutes=cfg.queue.claim_ttl_minutes, note="oat run --next",
+        )
+        if not ok:
+            log.error(detail)
+            return 1
+        claimed = item.issue
+        args.issue = item.issue
+        print(f"claimed issue #{item.issue} as {owner}")
+
+    code = _execute_run(cfg, args)
+
+    if claimed is not None:
+        from . import queue as oat_queue
+
+        if code == 0:
+            oat_queue.release(cfg.root, claimed, cfg.project.branch_prefix, owner=args.owner)
+        else:
+            counters = oat_queue.bump_attempts(
+                cfg.root, claimed, cfg.project.branch_prefix,
+                error=f"run exited {code}", max_attempts=cfg.queue.max_attempts,
+            )
+            oat_queue.release(cfg.root, claimed, cfg.project.branch_prefix, force=True)
+            if counters.escalated:
+                oat_queue.label_issue(cfg, claimed, cfg.queue.escalated_label)
+                path = oat_queue.escalate_local(
+                    cfg, claimed,
+                    f"{counters.attempts} failed attempt(s); last error: {counters.last_error}",
+                )
+                log.error(
+                    f"issue #{claimed} escalated after {counters.attempts} failed attempt(s); "
+                    f"a human must look. Marker: {path}"
+                )
+    return code
+
+
+def _execute_run(cfg, args) -> int:
+    state_path = cfg.root / cfg.project.state_dir / f"issue-{args.issue}" / "checkpoint.json"
     opts = RunOptions(
         issue=args.issue,
         base=args.base,
         yes=args.yes,
-        resume=args.resume,
+        # --next means "run whatever is queued": a contract that was approved but never
+        # built resumes from its checkpoint, while a fresh issue starts cleanly.
+        resume=args.resume or (args.next and state_path.exists()),
         publish=not args.no_publish,
         dry_run=args.dry_run,
         max_repairs=args.max_repairs,
@@ -241,6 +311,63 @@ def cmd_holdouts(args) -> int:
         return 0
     print(oat_holdouts.render_human(holdouts))
     print(f"\nsource: {source}")
+    return 0
+
+
+def cmd_queue(args) -> int:
+    cfg = _config(args.config)
+    from . import queue as oat_queue
+
+    items = oat_queue.inspect(cfg)
+    if args.json:
+        print(json.dumps([{
+            "issue": item.issue,
+            "state": item.state,
+            "title": item.title,
+            "detail": item.detail,
+            "owner": item.claim.owner if item.claim else "",
+            "attempts": item.counters.attempts if item.counters else 0,
+        } for item in items], indent=2))
+        return 0
+    print(oat_queue.render(items, cfg.queue.max_attempts))
+    return 0
+
+
+def cmd_claim(args) -> int:
+    cfg = _config(args.config)
+    from . import queue as oat_queue
+
+    owner = args.owner or oat_queue.default_owner()
+    if args.break_stale:
+        ok, detail = oat_queue.release(cfg.root, args.issue, cfg.project.branch_prefix, force=True)
+        if not ok:
+            log.error(detail)
+            return 1
+    ok, detail = oat_queue.claim(
+        cfg.root, args.issue, cfg.project.branch_prefix, owner=owner,
+        ttl_minutes=args.ttl or cfg.queue.claim_ttl_minutes, note="manual claim",
+    )
+    if not ok:
+        log.error(detail)
+        return 1
+    print(f"claimed issue #{args.issue} as {detail}")
+    return 0
+
+
+def cmd_release(args) -> int:
+    cfg = _config(args.config)
+    from . import queue as oat_queue
+
+    ok, detail = oat_queue.release(
+        cfg.root, args.issue, cfg.project.branch_prefix, owner=args.owner, force=args.force
+    )
+    if not ok:
+        log.error(detail)
+        return 1
+    print(f"released issue #{args.issue}: {detail}")
+    if args.reset:
+        oat_queue.reset_counters(cfg.root, args.issue, cfg.project.branch_prefix)
+        print(f"reset the attempt counter for issue #{args.issue}")
     return 0
 
 
@@ -330,7 +457,10 @@ def build_parser() -> argparse.ArgumentParser:
     approve.set_defaults(func=cmd_approve)
 
     run = sub.add_parser("run", help="run the full pipeline for one issue")
-    run.add_argument("--issue", type=int, required=True)
+    run.add_argument("--issue", type=int)
+    run.add_argument("--next", action="store_true",
+                     help="claim the next ready issue from the queue and run it")
+    run.add_argument("--owner", help="claim owner identity (default: host:pid or $OAT_OWNER)")
     run.add_argument("--base", help="base branch (default: [project].base_branch)")
     run.add_argument("--yes", action="store_true", help="auto-approve the contract")
     run.add_argument("--resume", action="store_true", help="continue an interrupted run")
@@ -339,6 +469,24 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-repairs", type=int, help="override [limits].max_repair_cycles")
     run.add_argument("--gh", default="gh")
     run.set_defaults(func=cmd_run)
+
+    listing = sub.add_parser("queue", help="show the issue queue and why each issue is or is not runnable")
+    listing.add_argument("--json", action="store_true")
+    listing.set_defaults(func=cmd_queue)
+
+    take = sub.add_parser("claim", help="claim an issue so no other worker picks it up")
+    take.add_argument("--issue", type=int, required=True)
+    take.add_argument("--owner")
+    take.add_argument("--ttl", type=int, help="claim lifetime in minutes")
+    take.add_argument("--break-stale", action="store_true", help="force-release an existing claim first")
+    take.set_defaults(func=cmd_claim)
+
+    drop = sub.add_parser("release", help="release a claim")
+    drop.add_argument("--issue", type=int, required=True)
+    drop.add_argument("--owner")
+    drop.add_argument("--force", action="store_true", help="release a claim held by someone else")
+    drop.add_argument("--reset", action="store_true", help="also reset the attempt counter")
+    drop.set_defaults(func=cmd_release)
 
     status = sub.add_parser("status", help="print the checkpoint for an issue")
     status.add_argument("--issue", type=int, required=True)
