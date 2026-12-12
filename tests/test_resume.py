@@ -5,6 +5,7 @@ directory and resumes there, with no local checkpoint and no worktrees.
 """
 
 import subprocess
+import time
 
 from oat.config import load_config
 from oat.demo import run_demo
@@ -12,14 +13,26 @@ from oat.pipeline import Pipeline, RunOptions
 from oat.providers import MockProvider
 
 
+def _clone(source, target, attempts: int = 3):
+    """Clone with a retry: a bare repo that *just* received pushes occasionally races
+    git's own ref locking on macOS, and that has nothing to do with what we test."""
+    last = None
+    for attempt in range(attempts):
+        try:
+            subprocess.run(["git", "clone", str(source), str(target)], check=True, capture_output=True)
+            return
+        except subprocess.CalledProcessError as exc:  # pragma: no cover - environment flake
+            last = exc
+            time.sleep(0.5 * (attempt + 1))
+    raise last
+
+
 def test_resume_from_a_fresh_clone(tmp_path):
     report, base = run_demo(tmp_path / "first")
     assert report.phase == "delivered"
 
     clone = tmp_path / "fresh"
-    subprocess.run(
-        ["git", "clone", str(base / "origin.git"), str(clone)], check=True, capture_output=True
-    )
+    _clone(base / "origin.git", clone)
     subprocess.run(["git", "checkout", "main"], cwd=clone, check=True, capture_output=True)
 
     # no local state and no worktrees, exactly like a brand-new runner
