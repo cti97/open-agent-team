@@ -54,21 +54,21 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 
 | Vision element | Status | Where it lives / what is missing |
 |---|---|---|
-| Split + queue (approved contract, dependency order) | **Partial** | `oat/contract.py` + `phase_contract`: the Architect drafts a contract with disjoint file ownership, validated dependency order, and an approval gate (`oat approve`). `oat/queue.py` lists open `ai-team` issues with a reason per issue. Missing: splitting release intent into linked, dependency-ordered issues. |
+| Split + queue (approved contract, dependency order) | **Done** | `oat/contract.py` + `phase_contract`: the Architect drafts a contract with disjoint file ownership, validated dependency order, and an approval gate (`oat approve`). `oat/queue.py` lists open `ai-team` issues with a reason per issue. `oat split --issue N [--create]` turns one release intent into 2–8 linked issues: the Architect proposes the parts, code validates unique keys, titles, bodies, real dependencies and an acyclic graph, files them in dependency order with `depends-on:<n>` labels, and marks the umbrella `ai-team/split`. Still one level: a part is not re-split, the planner sees only the intent text, and a dependency is satisfied by closing the issue. |
 | Pick + claim | **Done** | `oat/queue.py`: the claim is a ref *creation* (`refs/heads/ai-team/claims/issue-N`), which the server grants to one writer only — no coordinator and no check-then-write race (`tests/test_queue.py::test_ref_creation_is_atomic_even_without_the_precheck`). Stale claims expire and are reported; a human can force-release. |
 | Build (parallel, isolated) | **Done** | `phase_build`: parallel batches per dependency level, one worktree + branch per task from a single recorded SHA (`oat/worktree.py`), cherry-pick integration that aborts on conflict instead of guessing (`oat/integrate.py`). |
 | App validation (hidden holdouts) | **Done** | `oat/holdouts.py`: the Architect authors 2–4 shell checks with the contract, stored in `refs/heads/ai-team/holdouts/issue-N` + a gitignored local file, never rendered into the contract. `phase_verify` runs them in the detached checkout; a failure reaches repair as a name and exit code only. Remaining gap: the criteria still originate from the same Architect, so a wrong criterion is a wrong holdout — a human approving the contract is the check on that. |
 | Code review (evidence-bound) | **Done** | `oat/verify.py::_review`: read-only reviewer, verdict bound to the candidate SHA (a cited mismatch is flagged), findings routed to the owning role (`route_findings`). |
 | Merge + output | **Done (conservative by design)** | `oat/deliver.py`: preflight (clean tree, HEAD == verified SHA, checks green, verdict PASS) → evidence PR body → `gh pr create --draft` → re-verify what GitHub actually received (`isDraft`, `headRefOid`, base). The team never merges; the human merge is the acceptance gate. |
 | Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Across runs, `oat/queue.py` keeps a durable attempt counter on `refs/heads/ai-team/counters/issue-N` and labels `ai-team/escalated` at `[queue].max_attempts`. Missing: a per-*task* retry ladder inside one run (a build failure still aborts immediately). |
-| Parallelism through isolation (fleet) | **Done (claims); policy is FIFO** | Isolation is per task (worktrees); a fleet is now safe because the claim is atomic and the counters are remote. `.github/workflows/ai-team-queue.yml` runs two shards that race on purpose. Missing: any distribution policy beyond lowest issue number. |
+| Parallelism through isolation (fleet) | **Done (claims + policy)** | Isolation is per task (worktrees); a fleet is safe because the claim is atomic and the counters are remote. `.github/workflows/ai-team-queue.yml` runs two shards that race on purpose. Distribution policy is label-driven: `queue.priority_labels` orders the ready set, `capability:*` labels filter by worker (`--capability` / `OAT_CAPABILITIES`), and `depends-on:<n>` keeps a dependent blocked until its dependency closes. Missing: cost- or load-aware scheduling; the labels are still set by a human. |
 | Closed feedback | **Done (post-merge is explicit)** | `oat/feedback.py` + `oat feedback --issue N`: the run's recorded limitations and its non-blocking review findings become request files (`gh issue create` in gh mode), fingerprinted against `.agent/state/issue-N/filed.json` so nothing is filed twice, capped by `queue.max_feedback_per_run`. `--pr N` adds required checks that failed on the merge commit. Staging feedback has no automatic ingest yet — it arrives as an issue like any other. |
 | A node of a coordination board | **Done (proved against a live board)** | `oat/node.py` + `oat node --repo PATH` implements nsm's harness protocol: reads `NSM_BRIEF_FILE`/`NSM_TITLE`/`NSM_ATTEMPT` and the action-scoped grant (`NSM_APPROVED_ACTION`/`NSM_APPROVED_NOTE`), exits `0` / `75` (`NSM-ESCALATE: approve_contract \| …`) / `1`, writes `NSM_USAGE.json` only when the endpoint reported usage, and refuses to start under a live oat queue claim. Proved with a real `nsm` manager and agent: item → exit 75 → `action: approve_contract` in `/admin/approvals` → approval → attempt 2 resumes → `done`, `runs` = `(escalated, unknown)` then `(ok, unknown)`. Evidence and the three defects the proof found: `docs/proofs/2026-12-12-nsm-pairing.md`. |
 | Release tail (staging → accept + promote → production) | **Delegated** | The pipeline stops at the draft PR. Promotion is not oat's to own: under `oat node` the board's approvals, watches and canaries are the release gate, and a second gate here would mean two authorities over one fleet. A standalone deployment stage remains out of scope. |
 
 ## Verified README claims
 
-Checked against the code on 2026-12-12 (168 tests pass; `oat demo` runs end-to-end in ~1.7s):
+Checked against the code on 2026-12-12 (210 tests pass; `oat demo` runs end-to-end in ~1.7s):
 
 | Claim | Verdict | Evidence |
 |---|---|---|
@@ -106,9 +106,13 @@ The seams for the next steps already exist in the codebase:
    as predicted. What remains is the *human* half: approving a contract also approves its holdouts
    (`oat holdouts --issue N`), and a criterion that is wrong in the contract is wrong in the check.
 3. ✅ **Queue + claims across issues** (done, verified): `oat queue` / `oat run --next`, an atomic
-   claim per issue on its own ref, a durable attempt counter, and escalation at the cap. What
-   remains is *policy* — priority, assignment by capability, splitting one release intent into
-   several linked issues — none of which the loop needs to be safe.
+   claim per issue on its own ref, a durable attempt counter, and escalation at the cap. Policy is
+   implemented too: `queue.priority_labels` orders the ready set, `--capability`/`OAT_CAPABILITIES`
+   filters by what a worker can build, `depends-on:<n>` keeps a dependent blocked until its
+   dependency closes, and `oat split --issue N [--create]` turns one intent into 2–8 linked,
+   dependency-ordered issues and marks the umbrella. Still one level, and the planner sees only the
+   intent text; neither is needed for the loop to be safe. The end-to-end queue policy run is in
+   `docs/proofs/2026-12-12-queue-policy-proof.md`.
 4. ✅ **Closed feedback** (done, verified): `oat feedback --issue N` turns the run's own
    limitations and its non-blocking review findings into issues that the queue already offers,
    fingerprinted so nothing is filed twice; `--pr N` adds the required checks that failed after

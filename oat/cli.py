@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -21,6 +23,22 @@ REPO_ROOT_HINT = "run this from the root of the repository you want the team to 
 
 def _config(path: str | None, root: Path | None = None):
     return load_config(path, root=root)
+
+
+def _capabilities(args) -> set[str] | None:
+    """The worker's declared capabilities: `--capability` first, then OAT_CAPABILITIES.
+
+    `None` means "not declared" — a human or a tool looking at the queue may take anything.
+    An explicitly empty declaration (`--capability ""` or OAT_CAPABILITIES="") is a worker
+    with no capabilities, which is not the same thing and must only take unlabelled work.
+    """
+    values = list(getattr(args, "capability", None) or [])
+    declared = bool(values) or "OAT_CAPABILITIES" in os.environ
+    if not values:
+        values = [part for part in re.split(r"[,\s]+", os.environ.get("OAT_CAPABILITIES", "")) if part]
+    if not declared:
+        return None
+    return {value.strip().lower() for value in values if value.strip()}
 
 
 def _integration_worktree(root: Path, issue: int, cfg) -> Path:
@@ -198,12 +216,13 @@ def cmd_run(args) -> int:
         return 1
 
     claimed: int | None = None
+    capabilities = _capabilities(args)
     if args.next:
         from . import queue as oat_queue
 
-        item = oat_queue.next_issue(cfg)
+        item = oat_queue.next_issue(cfg, capabilities)
         if item is None:
-            print(oat_queue.render(oat_queue.inspect(cfg), cfg.queue.max_attempts))
+            print(oat_queue.render(oat_queue.inspect(cfg, capabilities), cfg.queue.max_attempts))
             return 1
         owner = args.owner or oat_queue.default_owner()
         ok, detail = oat_queue.claim(
@@ -332,7 +351,8 @@ def cmd_queue(args) -> int:
     cfg = _config(args.config)
     from . import queue as oat_queue
 
-    items = oat_queue.inspect(cfg)
+    capabilities = _capabilities(args)
+    items = oat_queue.inspect(cfg, capabilities)
     if args.json:
         print(json.dumps([{
             "issue": item.issue,
@@ -341,10 +361,47 @@ def cmd_queue(args) -> int:
             "detail": item.detail,
             "owner": item.claim.owner if item.claim else "",
             "attempts": item.counters.attempts if item.counters else 0,
+            "priority": item.priority,
+            "priority_label": item.priority_label,
+            "requires": item.requires,
+            "depends_on": item.depends_on,
         } for item in items], indent=2))
         return 0
     print(oat_queue.render(items, cfg.queue.max_attempts))
     return 0
+
+
+def cmd_split(args) -> int:
+    cfg = _config(args.config)
+    from .split import SplitError, create, plan, read_parent, render_created, render_plan
+
+    try:
+        parent = read_parent(cfg, args.issue, gh=args.gh)
+        planned = plan(cfg, build_provider(cfg), parent)
+    except SplitError as exc:
+        log.error(str(exc))
+        return 1
+
+    if not args.create:
+        print(render_plan(planned))
+        print("\nNothing filed. Re-run with --create to file these issues.")
+        return 0
+
+    if planned.open_questions and not args.force:
+        print(render_plan(planned))
+        log.error(
+            "the planner has open questions; resolve them in the intent, or pass --force "
+            "to file the plan as it stands"
+        )
+        return 1
+
+    try:
+        _, problems = create(cfg, planned, gh=args.gh)
+    except SplitError as exc:
+        log.error(str(exc))
+        return 1
+    print(render_created(planned, problems))
+    return 1 if problems else 0
 
 
 def cmd_claim(args) -> int:
@@ -538,6 +595,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--next", action="store_true",
                      help="claim the next ready issue from the queue and run it")
     run.add_argument("--owner", help="claim owner identity (default: host:pid or $OAT_OWNER)")
+    run.add_argument("--capability", action="append", metavar="NAME",
+                     help="declare a worker capability; repeatable, or set OAT_CAPABILITIES")
     run.add_argument("--base", help="base branch (default: [project].base_branch)")
     run.add_argument("--yes", action="store_true", help="auto-approve the contract")
     run.add_argument("--resume", action="store_true", help="continue an interrupted run")
@@ -549,6 +608,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     listing = sub.add_parser("queue", help="show the issue queue and why each issue is or is not runnable")
     listing.add_argument("--json", action="store_true")
+    listing.add_argument("--capability", action="append", metavar="NAME",
+                         help="show what this worker could take (repeatable, or OAT_CAPABILITIES)")
     listing.set_defaults(func=cmd_queue)
 
     take = sub.add_parser("claim", help="claim an issue so no other worker picks it up")
@@ -571,6 +632,15 @@ def build_parser() -> argparse.ArgumentParser:
     fb.add_argument("--dry-run", action="store_true")
     fb.add_argument("--gh", default="gh")
     fb.set_defaults(func=cmd_feedback)
+
+    spl = sub.add_parser("split", help="split a release intent into linked, dependency-ordered issues")
+    spl.add_argument("--issue", type=int, required=True)
+    spl.add_argument("--create", action="store_true",
+                     help="file the issues; without it the plan is printed and nothing is created")
+    spl.add_argument("--force", action="store_true",
+                     help="file even when the planner recorded open questions")
+    spl.add_argument("--gh", default="gh")
+    spl.set_defaults(func=cmd_split)
 
     node = sub.add_parser(
         "node", help="run one item handed over by the night shift manager (harness protocol)"

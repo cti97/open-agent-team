@@ -91,6 +91,14 @@ class QueueConfig:
     max_attempts: int = 3
     claim_ttl_minutes: int = 120
     max_feedback_per_run: int = 3
+    #: Highest first. An issue carrying the first label wins; unlabelled goes last.
+    priority_labels: list[str] = field(default_factory=list)
+    #: A label with this prefix names a capability the worker must declare.
+    capability_prefix: str = "capability:"
+    #: A label with this prefix names an issue that must close before this one may run.
+    depends_on_prefix: str = "depends-on:"
+    #: The umbrella label `oat split` puts on the parent issue; it is never handed out.
+    split_label: str = "ai-team/split"
 
 
 @dataclass
@@ -186,10 +194,24 @@ def load_config(path: str | Path | None = None, root: Path | None = None) -> Con
 
     queue = QueueConfig()
     for key, value in (raw.get("queue") or {}).items():
-        if hasattr(queue, key):
+        if key == "priority_labels":
+            queue.priority_labels = _as_str_list(value, "queue.priority_labels")
+        elif key in ("capability_prefix", "depends_on_prefix", "split_label"):
+            setattr(queue, key, str(value))
+        elif hasattr(queue, key):
             setattr(queue, key, value)
     if queue.max_attempts < 1:
         raise ConfigError("queue.max_attempts must be at least 1")
+    if any(not label.strip() for label in queue.priority_labels):
+        raise ConfigError("queue.priority_labels must not contain an empty label")
+    if not queue.capability_prefix.strip():
+        raise ConfigError("queue.capability_prefix must not be empty")
+    if not queue.depends_on_prefix.strip():
+        raise ConfigError("queue.depends_on_prefix must not be empty")
+    if not queue.split_label.strip():
+        raise ConfigError("queue.split_label must not be empty")
+    if queue.split_label == queue.label:
+        raise ConfigError("queue.split_label must differ from queue.label")
 
     # Environment overrides keep one oat.toml portable across a laptop, a GPU box
     # and CI (the workflows set these instead of rewriting the file).
@@ -275,6 +297,14 @@ escalated_label = "ai-team/escalated"
 max_attempts = 3                  # failed runs before an issue is escalated to a human
 claim_ttl_minutes = 120           # a claim older than this is reported as stale
 max_feedback_per_run = 3          # follow-up issues filed from one run's limitations
+# Priority is the order of this list: the first label wins, an unlabelled issue goes last.
+# priority_labels = ["ai-team/p0", "ai-team/p1", "ai-team/p2"]
+# An issue with this label prefix only goes to a worker that declares the same capability
+# (`oat run --next --capability python`, or OAT_CAPABILITIES=python,docker).
+# capability_prefix = "capability:"
+# `oat split` labels a part with the parts it waits for, and the umbrella with split_label.
+# depends_on_prefix = "depends-on:"
+# split_label = "ai-team/split"
 
 # Commands the verifier runs on the integrated commit. These are the checks the
 # team is accountable for; the Test Engineer also exercises the acceptance criteria.

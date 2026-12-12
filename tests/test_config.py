@@ -66,6 +66,55 @@ test = ["pytest -q", "ruff check ."]
     assert config.all_checks() == ["make", "pytest -q", "ruff check ."]
 
 
+def test_queue_policy_labels_load(tmp_path):
+    write_config(tmp_path, """
+[queue]
+priority_labels = ["ai-team/p0", "ai-team/p1"]
+capability_prefix = "cap:"
+""")
+    config = load_config(root=tmp_path)
+    assert config.queue.priority_labels == ["ai-team/p0", "ai-team/p1"]
+    assert config.queue.capability_prefix == "cap:"
+
+
+def test_empty_priority_label_is_rejected(tmp_path):
+    write_config(tmp_path, """
+[queue]
+priority_labels = ["ai-team/p0", ""]
+""")
+    with pytest.raises(ConfigError, match="priority_labels"):
+        load_config(root=tmp_path)
+
+
+def test_empty_capability_prefix_is_rejected(tmp_path):
+    write_config(tmp_path, """
+[queue]
+capability_prefix = ""
+""")
+    with pytest.raises(ConfigError, match="capability_prefix"):
+        load_config(root=tmp_path)
+
+
+def test_split_labels_load_and_must_differ_from_the_queue_label(tmp_path):
+    write_config(tmp_path, """
+[queue]
+label = "ai-team"
+split_label = "ai-team/split"
+depends_on_prefix = "blocked-by:"
+""")
+    config = load_config(root=tmp_path)
+    assert config.queue.split_label == "ai-team/split"
+    assert config.queue.depends_on_prefix == "blocked-by:"
+
+    write_config(tmp_path, """
+[queue]
+label = "ai-team"
+split_label = "ai-team"
+""")
+    with pytest.raises(ConfigError, match="split_label"):
+        load_config(root=tmp_path)
+
+
 def test_api_key_defaults_for_local_endpoints(tmp_path):
     write_config(tmp_path, """
 [provider]

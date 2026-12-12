@@ -183,6 +183,191 @@ def test_render_is_readable(cfg, repo):
 
 
 # --------------------------------------------------------------------------- #
+# Policy: priority and capability labels
+# --------------------------------------------------------------------------- #
+
+
+def _queue_with_labels(repo, monkeypatch, labels_by_issue):
+    """A queue whose issue labels come from a fixture instead of `gh`."""
+    for number in labels_by_issue:
+        (repo / "docs" / "work-items" / f"issue-{number}.md").write_text(
+            f"---\noat_contract: 1\nissue: {number}\napproved: true\n---\n\n# Issue #{number}\n"
+        )
+    rows = [
+        {"number": number, "title": f"Issue {number}", "labels": labels_by_issue[number]}
+        for number in sorted(labels_by_issue)
+    ]
+    monkeypatch.setattr(queue, "_open_issues", lambda cfg: rows)
+    return rows
+
+
+def test_priority_labels_order_the_queue(repo, cfg, monkeypatch):
+    cfg.queue.priority_labels = ["ai-team/p0", "ai-team/p1"]
+    _queue_with_labels(repo, monkeypatch, {
+        1: ["ai-team"],
+        2: ["ai-team", "ai-team/p1"],
+        3: ["ai-team", "ai-team/p0"],
+    })
+
+    items = queue.inspect(cfg)
+    assert [item.issue for item in items] == [3, 2, 1]
+    assert (items[0].priority, items[0].priority_label) == (0, "ai-team/p0")
+    assert (items[1].priority, items[1].priority_label) == (1, "ai-team/p1")
+    assert items[2].priority == 2
+    assert queue.next_issue(cfg).issue == 3
+
+    text = queue.render(items, cfg.queue.max_attempts)
+    assert "PRIO" in text and "p0" in text
+
+
+def test_without_priority_labels_the_queue_stays_fifo(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {
+        1: ["ai-team"],
+        2: ["ai-team", "ai-team/p0"],
+        3: ["ai-team"],
+    })
+    assert [item.issue for item in queue.inspect(cfg)] == [1, 2, 3]
+    assert queue.next_issue(cfg).issue == 1
+
+
+def test_capabilities_filter_what_a_worker_may_take(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {
+        1: ["ai-team", "capability:python"],
+        2: ["ai-team"],
+        3: ["ai-team", "capability:docker", "capability:gpu"],
+    })
+
+    assert {item.issue: item.requires for item in queue.inspect(cfg)} == {
+        1: ["python"], 2: [], 3: ["docker", "gpu"],
+    }
+    states = {item.issue: item.state for item in queue.inspect(cfg, {"python"})}
+    assert states == {1: "ready", 2: "ready", 3: "needs-capability"}
+    detail = next(item.detail for item in queue.inspect(cfg, {"python"}) if item.issue == 3)
+    assert "docker" in detail and "gpu" in detail
+
+    assert queue.next_issue(cfg, {"python"}).issue == 1
+    assert queue.next_issue(cfg, {"docker"}).issue == 2
+    assert queue.next_issue(cfg, {"python", "docker", "gpu"}).issue == 1
+    # An empty capability set is a worker with no declared capabilities, not a wildcard.
+    assert queue.next_issue(cfg, set()).issue == 2
+    # No set at all is a human/tool that may take anything.
+    assert queue.next_issue(cfg).issue == 1
+
+
+def test_capability_labels_are_case_insensitive(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {1: ["ai-team", "capability:Python"]})
+    assert queue.inspect(cfg, {"python"})[0].state == "ready"
+    assert queue.next_issue(cfg, {"python"}).issue == 1
+
+
+def test_a_claimed_issue_is_not_reclassified_by_capability(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {1: ["ai-team", "capability:python"]})
+    assert queue.claim(repo, 1, cfg.project.branch_prefix, owner="worker-a")[0]
+    item = queue.inspect(cfg, set())[0]
+    assert item.state == "claimed" and "worker-a" in item.detail
+
+
+def test_an_open_dependency_blocks_a_ready_issue(repo, cfg, monkeypatch):
+    rows = _queue_with_labels(repo, monkeypatch, {
+        1: ["ai-team"],
+        2: ["ai-team", "depends-on:1"],
+        3: ["ai-team", "depends-on:2"],
+    })
+    states = {item.issue: item.state for item in queue.inspect(cfg)}
+    assert states == {1: "ready", 2: "blocked", 3: "blocked"}
+    assert queue.next_issue(cfg).issue == 1
+
+    # Closing the first issue is what unblocks the second; the third still waits on it.
+    rows[:] = [row for row in rows if row["number"] != 1]
+    assert {item.issue: item.state for item in queue.inspect(cfg)} == {2: "ready", 3: "blocked"}
+    assert queue.next_issue(cfg).issue == 2
+
+
+def test_dependency_labels_that_are_not_numbers_are_ignored(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {1: ["ai-team", "depends-on:soon"]})
+    item = queue.inspect(cfg)[0]
+    assert item.depends_on == [] and item.state == "ready"
+
+
+def test_the_umbrella_is_not_handed_out(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {
+        1: ["ai-team", "ai-team/split"],
+        2: ["ai-team"],
+    })
+    items = {item.issue: item for item in queue.inspect(cfg)}
+    assert items[1].state == "split"
+    assert "umbrella" in items[1].detail
+    assert queue.next_issue(cfg).issue == 2
+
+
+def test_file_source_reads_split_markers(repo, cfg):
+    cfg.queue.priority_labels = ["ai-team/p0"]
+    work = repo / "docs" / "work-items"
+    (work / "issue-1.request.md").write_text(
+        "# Umbrella\n\nbuild the thing\n\n<!-- oat:split-parent -->\n"
+    )
+    (work / "issue-2.request.md").write_text(
+        "# Part one\n\nmake the API\n\n<!-- oat:capability python -->\n\n"
+        "<!-- oat:priority 0 -->\n\n<!-- oat:depends-on 1 -->\n"
+    )
+    (work / "issue-2.md").write_text(
+        "---\noat_contract: 1\nissue: 2\napproved: true\n---\n\n# Issue #2\n"
+    )
+    items = {item.issue: item for item in queue.inspect(cfg)}
+    assert items[1].state == "split"
+    assert items[2].requires == ["python"]
+    assert items[2].priority_label == "ai-team/p0"
+    assert items[2].depends_on == [1] and items[2].state == "blocked"
+    assert queue.next_issue(cfg) is None
+
+
+def test_render_shows_blocked_and_split(repo, cfg, monkeypatch):
+    _queue_with_labels(repo, monkeypatch, {
+        1: ["ai-team", "ai-team/split"],
+        2: ["ai-team", "depends-on:1"],
+    })
+    text = queue.render(queue.inspect(cfg), cfg.queue.max_attempts)
+    assert "split" in text and "blocked" in text
+
+
+# --------------------------------------------------------------------------- #
+# The worker's capability declaration (the CLI edge of the policy)
+# --------------------------------------------------------------------------- #
+
+
+def test_capabilities_flag_normalizes_and_beats_the_environment(monkeypatch):
+    from argparse import Namespace
+
+    from oat import cli
+
+    monkeypatch.setenv("OAT_CAPABILITIES", "docker, gpu")
+    assert cli._capabilities(Namespace(capability=["Python"])) == {"python"}
+
+
+def test_capabilities_environment_splits_commas_and_spaces(monkeypatch):
+    from argparse import Namespace
+
+    from oat import cli
+
+    monkeypatch.setenv("OAT_CAPABILITIES", "python, docker  gpu")
+    assert cli._capabilities(Namespace(capability=None)) == {"python", "docker", "gpu"}
+
+
+def test_no_declaration_is_a_wildcard_but_an_empty_one_is_not(monkeypatch):
+    from argparse import Namespace
+
+    from oat import cli
+
+    monkeypatch.delenv("OAT_CAPABILITIES", raising=False)
+    assert cli._capabilities(Namespace(capability=None)) is None
+    assert cli._capabilities(Namespace(capability=[""])) == set()
+    monkeypatch.setenv("OAT_CAPABILITIES", "")
+    assert cli._capabilities(Namespace(capability=None)) == set()
+
+
+
+
+# --------------------------------------------------------------------------- #
 # The CLI loop: claim → run → release or escalate
 # --------------------------------------------------------------------------- #
 

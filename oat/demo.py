@@ -335,6 +335,9 @@ elif args[:2] == ["pr", "view"]:
 elif args[:2] == ["issue", "list"]:
     configured = sibling / "gh-issues.json"
     print(configured.read_text() if configured.exists() else "[]")
+elif args[:2] == ["issue", "view"]:
+    configured = sibling / "gh-issue-view.json"
+    print(configured.read_text() if configured.exists() else "{}")
 elif args[:2] == ["issue", "create"]:
     created = len([c for c in calls if c[:2] == ["issue", "create"]])
     print(f"https://github.com/demo/demo/issues/{created}")

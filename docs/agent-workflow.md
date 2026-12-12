@@ -40,8 +40,17 @@ workers cannot both take the same issue. No coordinator, no lock file on disk.
 | `stale` | claim older than the TTL: the runner probably died | a human (`oat release --force`) |
 | `resumable` | stopped mid-run (`build`/`integrated`) | a human (`oat run --issue n --resume`) |
 | `needs-contract` / `needs-approval` | not runnable yet | a human |
+| `blocked` | a `depends-on:<n>` issue is still open | the dependency's merge/close |
+| `needs-capability` | this worker lacks a `capability:*` the issue requires | a worker that declares it |
+| `split` | umbrella (`ai-team/split`); the work is in its linked parts | a human closes it |
 | `delivered` | draft PR open, waiting for merge | a human |
 | `escalated` | `max_attempts` failed runs, or the label is present | a human (`oat release --reset`) |
+
+`oat run --next --capability python` declares what this worker can build (repeatable;
+`OAT_CAPABILITIES=python,docker` does the same for a fleet). With no declaration the caller is a
+human/tool and may take anything; `--capability ""` is a worker that has declared no capabilities.
+A dependency is satisfied by closing the issue, not by a delivered draft PR, so a part never builds
+on a branch nobody accepted yet.
 
 Mid-run states are deliberately *not* handed to another worker: a half-built integration branch is
 a judgement call, not a queue item.

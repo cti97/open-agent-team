@@ -118,7 +118,7 @@ Nothing is pushed and no PR is opened until the checks pass and the review retur
 Label the issues the team may work (`ai-team` by default) and let workers take them:
 
 ```bash
-oat queue                        # ready / claimed / resumable / escalated, with the reason
+oat queue                        # ready / blocked / claimed / resumable / escalated, with the reason
 oat run --next                   # claim the next ready issue and run it
 ```
 
@@ -131,6 +131,44 @@ stops being handed out until a human runs `oat release --issue N --reset`.
 
 A stale claim (a runner that died) expires after `claim_ttl_minutes` and is reported as `stale`;
 `oat release --issue N --force` takes it back. The claim never blocks a person.
+
+### Policy: priority, capabilities, dependencies
+
+The default order is the lowest issue number. Every issue still carries the queue label
+(`ai-team`); these policy labels are additional. Three label policies refine who runs what, without
+a coordinator:
+
+- **Priority** — set `[queue].priority_labels = ["ai-team/p0", "ai-team/p1"]`. The first matching
+  label wins; an unlabelled issue goes last. `oat queue` shows a `PRIO` column for issues carrying
+  one, and `next_issue`/`oat run --next` honour it. With no list configured the queue stays FIFO.
+- **Capabilities** — an issue labelled `capability:python` only goes to a worker that declares
+  `--capability python` (repeatable) or `OAT_CAPABILITIES=python,docker`. A worker with no
+  declaration is a human/tool and may take anything; pass `--capability ""` to declare "no
+  capabilities". A non-matching issue is shown as `needs-capability`, naming what is missing.
+- **Dependencies** — an issue labelled `depends-on:12` stays `blocked` until #12 closes. A
+  delivered draft PR is still open, so a dependent waits for the human merge, not just for the
+  build. The dependency must itself be a queue issue; `oat split` labels every part for you.
+
+The states a worker can see are `ready`, `claimed`, `stale`, `resumable`, `needs-contract`,
+`needs-approval`, `needs-capability`, `blocked`, `split`, `delivered` and `escalated`.
+
+## Splitting a release intent
+
+`oat split --issue 123` asks the Architect to turn one release intent into 2–8 linked issues,
+prints the plan, and creates nothing until you pass `--create`:
+
+```bash
+oat split --issue 123            # print the plan; nothing is filed
+oat split --issue 123 --create   # file the parts and mark #123 as the umbrella
+```
+
+Code, not the model, validates the plan: unique keys, a title and a self-contained body for every
+part, dependencies that name real parts, and no cycles. It files the parts in dependency order,
+labels each with the queue label, its `capability:*`, its priority and the `depends-on:<n>` labels
+it waits on, then marks the parent `ai-team/split` so the umbrella itself is never handed out as
+work. If the planner records open questions, `--create` refuses until you resolve the intent or
+pass `--force`. The planner sees the issue text only — it does not read the repository — so treat
+the plan as a proposal and edit the parts before approving their contracts.
 
 ## The loop closes
 

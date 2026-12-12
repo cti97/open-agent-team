@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 from dataclasses import dataclass, field
@@ -117,10 +118,17 @@ class QueueItem:
     issue: int
     title: str = ""
     labels: list[str] = field(default_factory=list)
-    state: str = "ready"  # ready | needs-contract | claimed | stale | escalated
+    state: str = "ready"  # ready | needs-contract | needs-capability | blocked | split | claimed | stale | escalated
     claim: Claim | None = None
     counters: Counters | None = None
     detail: str = ""
+    #: Lower is more urgent; `len(priority_labels)` means "no priority label".
+    priority: int = 0
+    priority_label: str = ""
+    #: Capabilities named by `capability:<name>` labels on the issue.
+    requires: list[str] = field(default_factory=list)
+    #: Issue numbers named by `depends-on:<n>` labels; they must close before this runs.
+    depends_on: list[int] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -138,6 +146,34 @@ def _now() -> datetime:
 
 def _iso(moment: datetime) -> str:
     return moment.replace(microsecond=0).isoformat()
+
+
+def _priority(labels: list[str], priority_labels: list[str]) -> tuple[int, str]:
+    """The first configured priority label wins; unlabelled work goes last."""
+    for index, label in enumerate(priority_labels):
+        if label in labels:
+            return index, label
+    return len(priority_labels), ""
+
+
+def _required_capabilities(labels: list[str], prefix: str) -> list[str]:
+    found: list[str] = []
+    for label in labels:
+        if prefix and label.startswith(prefix):
+            name = label[len(prefix):].strip().lower()
+            if name and name not in found:
+                found.append(name)
+    return found
+
+
+def _depends_on(labels: list[str], prefix: str) -> list[int]:
+    found: list[int] = []
+    for label in labels:
+        if prefix and label.startswith(prefix):
+            suffix = label[len(prefix):].strip()
+            if suffix.isdigit() and int(suffix) not in found:
+                found.append(int(suffix))
+    return found
 
 
 # --------------------------------------------------------------------------- #
@@ -289,25 +325,44 @@ def _checkpoint_phase(cfg, issue: int) -> str:
         return ""
 
 
-def inspect(cfg) -> list[QueueItem]:
-    """Every issue in the queue, with why it is or is not runnable right now."""
+def inspect(cfg, capabilities: set[str] | None = None) -> list[QueueItem]:
+    """Every issue in the queue, with why it is or is not runnable right now.
+
+    `capabilities` is the worker's side of the policy: when it is a set (including an empty
+    one), an issue whose `capability:` labels are not all covered is reported as
+    `needs-capability` and is not handed out. `None` means "no filter" — a human looking at
+    the queue, or a runner that has not declared anything.
+    """
     prefix = cfg.project.branch_prefix
     escalated_label = cfg.queue.escalated_label
+    if capabilities is not None:
+        capabilities = {str(name).strip().lower() for name in capabilities}
     items: list[QueueItem] = []
+    rows = _open_issues(cfg)
+    open_issues = {int(raw["number"]) for raw in rows}
 
-    for raw in _open_issues(cfg):
+    for raw in rows:
         issue = raw["number"]
+        labels = list(raw.get("labels") or [])
+        priority, priority_label = _priority(labels, cfg.queue.priority_labels)
         item = QueueItem(
             issue=issue,
             title=raw.get("title", ""),
-            labels=list(raw.get("labels") or []),
+            labels=labels,
             counters=read_counters(cfg.root, issue, prefix),
+            priority=priority,
+            priority_label=priority_label,
+            requires=_required_capabilities(labels, cfg.queue.capability_prefix),
+            depends_on=_depends_on(labels, cfg.queue.depends_on_prefix),
         )
         item.claim = read_claim(cfg.root, issue, prefix)
         assert item.counters is not None
         phase = _checkpoint_phase(cfg, issue)
 
-        if escalated_label in item.labels or item.counters.escalated:
+        if cfg.queue.split_label in item.labels:
+            item.state = "split"
+            item.detail = "umbrella issue; its work is in the linked parts, not this issue"
+        elif escalated_label in item.labels or item.counters.escalated:
             item.state = "escalated"
             item.detail = f"{item.counters.attempts} failed attempt(s); a human must intervene"
         elif item.claim and item.claim.expired():
@@ -334,9 +389,30 @@ def inspect(cfg) -> list[QueueItem]:
         else:
             # Contract approved and nothing has been built yet: any worker may take it.
             item.state = "ready"
+
+        # A dependency is satisfied by closing it: a delivered but unmerged PR is still open,
+        # and a dependent that builds on it would build on a branch nobody accepted yet.
+        if item.state == "ready" and item.depends_on:
+            still_open = [number for number in item.depends_on if number in open_issues]
+            if still_open:
+                item.state = "blocked"
+                item.detail = (
+                    "depends on " + ", ".join(f"#{number}" for number in still_open)
+                    + "; it is still open"
+                )
+        # Capability is a filter on the ready state only: a claim, an escalation or a
+        # delivered PR is a fact about the issue, not about who is looking at it.
+        if item.state == "ready" and capabilities is not None:
+            missing = [name for name in item.requires if name not in capabilities]
+            if missing:
+                item.state = "needs-capability"
+                item.detail = (
+                    f"requires {', '.join(item.requires)}; this worker lacks {', '.join(missing)}"
+                )
         items.append(item)
 
-    items.sort(key=lambda item: item.issue)
+    # Stable within one priority: the oldest issue number first, as before.
+    items.sort(key=lambda item: (item.priority, item.issue))
     return items
 
 
@@ -348,11 +424,31 @@ def _open_issues(cfg) -> list[dict[str, Any]]:
             number = path.name.split("-")[1].split(".")[0]
             if not number.isdigit():
                 continue
-            first = path.read_text(encoding="utf-8").strip().splitlines()
+            text = path.read_text(encoding="utf-8")
+            lines = text.strip().splitlines()
+            labels: list[str] = []
+            if "<!-- oat:split-parent -->" in text:
+                labels.append(cfg.queue.split_label)
+            for match in re.finditer(r"<!--\s*oat:capability\s+([a-zA-Z0-9_-]+)\s*-->", text):
+                label = f"{cfg.queue.capability_prefix}{match.group(1).lower()}"
+                if label not in labels:
+                    labels.append(label)
+            for match in re.finditer(r"<!--\s*oat:priority\s+(\d+)\s*-->", text):
+                index = int(match.group(1))
+                if index < len(cfg.queue.priority_labels):
+                    label = cfg.queue.priority_labels[index]
+                    if label not in labels:
+                        labels.append(label)
+            for match in re.finditer(r"<!--\s*oat:depends-on\s+([\d,\s]+)\s*-->", text):
+                for dependency in re.split(r"[,\s]+", match.group(1).strip()):
+                    if dependency.isdigit():
+                        label = f"{cfg.queue.depends_on_prefix}{dependency}"
+                        if label not in labels:
+                            labels.append(label)
             items.append({
                 "number": int(number),
-                "title": first[0].lstrip("# ").strip() if first else f"issue {number}",
-                "labels": [],
+                "title": lines[0].lstrip("# ").strip() if lines else f"issue {number}",
+                "labels": labels,
             })
         return items
 
@@ -381,26 +477,41 @@ def _open_issues(cfg) -> list[dict[str, Any]]:
     ]
 
 
-def next_issue(cfg) -> QueueItem | None:
-    for item in inspect(cfg):
+def next_issue(cfg, capabilities: set[str] | None = None) -> QueueItem | None:
+    for item in inspect(cfg, capabilities):
         if item.state == "ready":
             return item
     return None
 
 
-def render(items: list[QueueItem], max_attempts: int) -> str:
+def render(items: list[QueueItem], max_attempts: int,
+           show_priority: bool | None = None) -> str:
     if not items:
         return "Queue is empty: no open issues carry the queue label and no request files exist."
+    if show_priority is None:
+        show_priority = any(item.priority_label for item in items)
     width = max(len(str(item.issue)) for item in items)
-    lines = [f"{'ISSUE'.ljust(width)}  {'STATE':<15} DETAIL"]
+    header = f"{'ISSUE'.ljust(width)}  "
+    if show_priority:
+        header += "PRIO  "
+    header += f"{'STATE':<15} DETAIL"
+    lines = [header]
     for item in items:
-        lines.append(f"{str(item.issue).ljust(width)}  {item.state:<15} {item.detail}".rstrip())
+        line = f"{str(item.issue).ljust(width)}  "
+        if show_priority:
+            priority = item.priority_label.rsplit("/", 1)[-1] if item.priority_label else "-"
+            line += f"{priority:<5} "
+        line += f"{item.state:<15} {item.detail}"
+        lines.append(line.rstrip())
     ready = sum(1 for item in items if item.state == "ready")
     lines.append("")
     lines.append(
         f"{len(items)} issue(s): {ready} ready, "
         f"{sum(1 for i in items if i.state == 'claimed')} claimed, "
         f"{sum(1 for i in items if i.state == 'stale')} stale, "
+        f"{sum(1 for i in items if i.state == 'blocked')} blocked, "
+        f"{sum(1 for i in items if i.state == 'needs-capability')} needs-capability, "
+        f"{sum(1 for i in items if i.state == 'split')} split, "
         f"{sum(1 for i in items if i.state == 'escalated')} escalated (cap {max_attempts} attempts)"
     )
     return "\n".join(lines)
