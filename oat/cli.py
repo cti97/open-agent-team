@@ -410,6 +410,43 @@ def cmd_feedback(args) -> int:
     return 0
 
 
+def cmd_node(args) -> int:
+    """Run one item handed over by the night shift manager (nsm harness protocol)."""
+    from . import node as oat_node
+
+    try:
+        invocation = oat_node.read_invocation(brief=_read_brief(args.brief))
+        cfg = oat_node.load(args.repo, args.config)
+        issue = args.issue or oat_node.issue_from(invocation.title, invocation.brief)
+        if issue is None:
+            raise oat_node.NodeError(
+                "the item does not name an issue: put the number in the title (`#123 …`) or the "
+                "brief (`issue #123`), or pass --issue N."
+            )
+        print(oat_node.summary(invocation, issue))
+        created = oat_node.ensure_request(cfg, issue, invocation)
+        if created is not None:
+            print(f"wrote the item's brief as {created.relative_to(cfg.root)}")
+    except oat_node.NodeError as exc:
+        log.error(str(exc))
+        return 1
+
+    try:
+        return oat_node.run(
+            cfg, invocation, provider=build_provider(cfg), issue=issue, base=args.base,
+            yes=args.yes, publish=not args.no_publish, dry_run=args.dry_run, gh=args.gh,
+        )
+    except oat_node.NodeError as exc:
+        log.error(str(exc))
+        return 1
+
+
+def _read_brief(path: str | None) -> str | None:
+    if not path:
+        return None
+    return Path(path).read_text(encoding="utf-8")
+
+
 def cmd_clean(args) -> int:
     cfg = _config(args.config)
     from .worktree import WorktreeManager
@@ -534,6 +571,19 @@ def build_parser() -> argparse.ArgumentParser:
     fb.add_argument("--gh", default="gh")
     fb.set_defaults(func=cmd_feedback)
 
+    node = sub.add_parser(
+        "node", help="run one item handed over by the night shift manager (harness protocol)"
+    )
+    node.add_argument("--repo", help="checkout to work on (default: $OAT_REPO or the cwd)")
+    node.add_argument("--issue", type=int, help="issue number (default: read from the item's title or brief)")
+    node.add_argument("--brief", help="read the brief from this file instead of $NSM_BRIEF_FILE")
+    node.add_argument("--base", help="base branch (default: [project].base_branch)")
+    node.add_argument("--yes", action="store_true", help="auto-approve the contract")
+    node.add_argument("--no-publish", action="store_true")
+    node.add_argument("--dry-run", action="store_true")
+    node.add_argument("--gh", default="gh")
+    node.set_defaults(func=cmd_node)
+
     status = sub.add_parser("status", help="print the checkpoint for an issue")
     status.add_argument("--issue", type=int, required=True)
     status.set_defaults(func=cmd_status)
@@ -562,7 +612,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     log.set_quiet(args.quiet)
-    if args.command not in ("init", "demo"):
+    if args.command not in ("init", "demo", "node"):
+        # `node` reads oat.toml from --repo, not from the cwd: the board starts a harness
+        # in an empty per-run directory. It validates its own config.
         try:
             _config(args.config)
         except ConfigError as exc:

@@ -43,6 +43,7 @@ must commit, must report its SHA, and must stop after two repair cycles. So thos
 | `state.py` | Checkpoints, resume, remote state ref | State is separate from verified code, survives a lost runner |
 | `queue.py` | Claims, attempt counters, which issue runs next | One claim per issue across a fleet; failures are counted remotely |
 | `feedback.py` | Turns a run's limitations into queued issues | The loop closes only if the team's output is an input |
+| `node.py` | nsm harness protocol: brief, exit 0/75/1, optional usage | A board can coordinate; oat stays the publisher |
 | `pipeline.py` | Phase orchestration, repair loop | Approval is bound to a commit; repair cycles are bounded |
 
 ## The contract is the whole trick

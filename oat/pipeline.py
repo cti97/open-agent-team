@@ -101,6 +101,9 @@ class RunReport:
     findings: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: prompt/completion tokens plus where the number came from. "unknown" is a real
+    #: answer: an endpoint that reports no usage must not be recorded as free work.
+    tokens: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,6 +119,7 @@ class RunReport:
             "findings": self.findings,
             "notes": self.notes,
             "errors": self.errors,
+            "tokens": self.tokens,
         }
 
     def markdown(self) -> str:
@@ -194,6 +198,17 @@ class Pipeline:
 
     def persist_report(self) -> Path:
         """Keep the report as data, not just prose: `oat feedback` reads this."""
+        stats = self.budget.stats()
+        prompt = int(stats.get("prompt_tokens") or 0)
+        completion = int(stats.get("completion_tokens") or 0)
+        self.report.tokens = {
+            "prompt": prompt,
+            "completion": completion,
+            "turns": int(stats.get("turns") or 0),
+            # Zero means "the endpoint told us nothing", not "free": an nsm node must be
+            # able to say `unknown` to the board, and this is the only place that knows.
+            "source": "reported" if (prompt or completion) else "unknown",
+        }
         path = self.state.artifact(self.issue, "report.json")
         path.write_text(json.dumps(self.report.to_dict(), indent=2), encoding="utf-8")
         return path

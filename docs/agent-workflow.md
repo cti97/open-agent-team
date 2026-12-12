@@ -46,6 +46,30 @@ workers cannot both take the same issue. No coordinator, no lock file on disk.
 Mid-run states are deliberately *not* handed to another worker: a half-built integration branch is
 a judgement call, not a queue item.
 
+## Running under a board (`oat node`)
+
+The queue above is one coordinator. If something else already coordinates (the night shift
+manager, a job scheduler, a human), oat is a **worker** instead, and its own queue must stay out of
+the way:
+
+```bash
+nsm agent run --executor command --harness oat --repo /srv/oat \
+  --run-cmd 'oat node --repo /srv/work/checkout'
+```
+
+| the board gives | oat does |
+|---|---|
+| `NSM_BRIEF_FILE` (0600, in the run's own directory) | reads it; for a file-sourced repo with no request file, writes the brief as `docs/work-items/issue-<n>.request.md` |
+| `NSM_TITLE`/brief containing `#123` (or `--issue`) | picks the issue |
+| `NSM_ATTEMPT` > 1 | resumes from the checkpoint (the ref makes this machine-independent) |
+| `NSM_WORKDIR` | `NSM_USAGE.json` only when the endpoint reported usage; otherwise nothing, which the board records as `unknown` |
+
+Exit codes: `0` delivered, `75` a human must decide (`NSM-ESCALATE: approve_contract | …`), `1`
+failed. No node token is read or needed.
+
+**Two coordinators, one item, is a bug.** `oat node` refuses to start when a live oat queue claim
+exists on the issue; the reverse is a human's job (`oat release --issue N --force`).
+
 ## Checkpoints
 
 Every phase transition writes `.agent/state/issue-<n>/checkpoint.json` and pushes a one-file

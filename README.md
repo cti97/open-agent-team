@@ -148,6 +148,32 @@ that changed the tests, or passed review without findings, produces work for the
 of a green checkmark that only looks clean. `queue.max_feedback_per_run` caps one bad run at three
 follow-ups, so the team cannot flood its own backlog.
 
+## Under the night shift manager
+
+`oat node` runs one item as an [nsm](https://github.com/cti97/the-nightshift-manager) harness, so a
+board can coordinate many repos and many runners while oat stays the thing that publishes:
+
+```bash
+nsm agent run --executor command --harness oat --repo /srv/oat \
+  --run-cmd 'oat node --repo /srv/work/checkout'
+```
+
+The contract is nsm's `command` executor, unchanged:
+
+| the board gives | oat does |
+|---|---|
+| `NSM_BRIEF_FILE` (0600, inside the run's own directory) | reads it; if the repo is file-sourced and has no request file, writes the brief as `docs/work-items/issue-<n>.request.md` |
+| `NSM_TITLE` / brief naming `#123` | picks the issue (or pass `--issue`) |
+| `NSM_ATTEMPT` > 1 | resumes from the checkpoint instead of restarting |
+| `NSM_WORKDIR` | writes `NSM_USAGE.json` there — **only** when the endpoint reported usage; otherwise it writes nothing, and the board records `unknown`, never `0` |
+
+Exit codes follow the protocol: `0` delivered, `75` a human must decide (`NSM-ESCALATE:
+approve_contract | …`), anything else failed. No node token is needed, and oat never takes one.
+
+**One coordinator at a time.** The board owns the claim; `oat node` refuses to start if an oat
+queue claim exists on the same issue, because two coordinators on one item is duplicate work with
+extra steps. Use `oat run --next` for a standalone fleet, `oat node` under a board.
+
 ## The six roles
 
 | Role | Tools | Can write | Job |
@@ -227,6 +253,7 @@ oat approve --issue N    approve or --revoke the contract
 oat run --issue N        full pipeline; --resume, --yes, --no-publish, --dry-run
 oat run --next           claim the next ready issue from the queue and run it
 oat feedback --issue N   file the run's limitations as issues for the queue (--pr for post-merge)
+oat node --repo PATH     run one item handed over by the night shift manager (harness protocol)
 oat status --issue N     print the checkpoint
 oat holdouts --issue N   show the held-out checks a worker never sees
 oat clean --issue N      remove agent worktrees (--state also drops checkpoints)

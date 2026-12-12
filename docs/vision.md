@@ -63,11 +63,12 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 | Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Across runs, `oat/queue.py` keeps a durable attempt counter on `refs/heads/ai-team/counters/issue-N` and labels `ai-team/escalated` at `[queue].max_attempts`. Missing: a per-*task* retry ladder inside one run (a build failure still aborts immediately). |
 | Parallelism through isolation (fleet) | **Done (claims); policy is FIFO** | Isolation is per task (worktrees); a fleet is now safe because the claim is atomic and the counters are remote. `.github/workflows/ai-team-queue.yml` runs two shards that race on purpose. Missing: any distribution policy beyond lowest issue number. |
 | Closed feedback | **Done (post-merge is explicit)** | `oat/feedback.py` + `oat feedback --issue N`: the run's recorded limitations and its non-blocking review findings become request files (`gh issue create` in gh mode), fingerprinted against `.agent/state/issue-N/filed.json` so nothing is filed twice, capped by `queue.max_feedback_per_run`. `--pr N` adds required checks that failed on the merge commit. Staging feedback has no automatic ingest yet — it arrives as an issue like any other. |
-| Release tail (staging → accept + promote → production) | **Planned** | The pipeline stops at the draft PR. The release tail is deliberately out of scope for this repository today. |
+| A node of a coordination board | **Done** | `oat/node.py` + `oat node --repo PATH` implements nsm's harness protocol: reads `NSM_BRIEF_FILE`/`NSM_TITLE`/`NSM_ATTEMPT`, exits `0` / `75` (`NSM-ESCALATE: approve_contract \| …`) / `1`, writes `NSM_USAGE.json` only when the endpoint reported usage, and refuses to start under a live oat queue claim. Proven by a shell run from an empty per-run directory: attempt 1 → exit 75, approval, attempt 2 → resume → `delivered`, exit 0. |
+| Release tail (staging → accept + promote → production) | **Delegated** | The pipeline stops at the draft PR. Promotion is not oat's to own: under `oat node` the board's approvals, watches and canaries are the release gate, and a second gate here would mean two authorities over one fleet. A standalone deployment stage remains out of scope. |
 
 ## Verified README claims
 
-Checked against the code on 2026-12-12 (154 tests pass; `oat demo` runs end-to-end in ~1.7s):
+Checked against the code on 2026-12-12 (168 tests pass; `oat demo` runs end-to-end in ~1.7s):
 
 | Claim | Verdict | Evidence |
 |---|---|---|
@@ -113,8 +114,11 @@ The seams for the next steps already exist in the codebase:
    fingerprinted so nothing is filed twice; `--pr N` adds the required checks that failed after
    the merge. What remains is the ingest for staging signals: today a failing staging run reaches
    the queue only because a person files it.
-5. **Release tail** — staging → accept + promote → production with rollback ownership. Most
-   organization-specific, so it comes last.
+5. **Release tail** — deliberately delegated. A promotion gate belongs to whatever already owns
+   the fleet's decisions; the pairing this repo ships is `oat node` under the night shift manager,
+   whose approvals, watches and canaries are the release gate. Building a second one here would
+   give one fleet two authorities. What oat owes that pairing is evidence and a clean exit code,
+   and both exist.
 
 ## Positioning
 
