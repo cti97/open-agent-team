@@ -62,7 +62,7 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 | Merge + output | **Done (conservative by design)** | `oat/deliver.py`: preflight (clean tree, HEAD == verified SHA, checks green, verdict PASS) → evidence PR body → `gh pr create --draft` → re-verify what GitHub actually received (`isDraft`, `headRefOid`, base). The team never merges; the human merge is the acceptance gate. |
 | Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Across runs, `oat/queue.py` keeps a durable attempt counter on `refs/heads/ai-team/counters/issue-N` and labels `ai-team/escalated` at `[queue].max_attempts`. Missing: a per-*task* retry ladder inside one run (a build failure still aborts immediately). |
 | Parallelism through isolation (fleet) | **Done (claims); policy is FIFO** | Isolation is per task (worktrees); a fleet is now safe because the claim is atomic and the counters are remote. `.github/workflows/ai-team-queue.yml` runs two shards that race on purpose. Missing: any distribution policy beyond lowest issue number. |
-| Closed feedback | **Planned** | No path yet from merged-PR or staging feedback back into new issues. |
+| Closed feedback | **Done (post-merge is explicit)** | `oat/feedback.py` + `oat feedback --issue N`: the run's recorded limitations and its non-blocking review findings become request files (`gh issue create` in gh mode), fingerprinted against `.agent/state/issue-N/filed.json` so nothing is filed twice, capped by `queue.max_feedback_per_run`. `--pr N` adds required checks that failed on the merge commit. Staging feedback has no automatic ingest yet — it arrives as an issue like any other. |
 | Release tail (staging → accept + promote → production) | **Planned** | The pipeline stops at the draft PR. The release tail is deliberately out of scope for this repository today. |
 
 ## Verified README claims
@@ -108,8 +108,11 @@ The seams for the next steps already exist in the codebase:
    claim per issue on its own ref, a durable attempt counter, and escalation at the cap. What
    remains is *policy* — priority, assignment by capability, splitting one release intent into
    several linked issues — none of which the loop needs to be safe.
-4. **Closed feedback** — merged-PR and staging feedback becomes new issues that re-enter the loop.
-   The queue now exists to receive them; nothing writes to it yet.
+4. ✅ **Closed feedback** (done, verified): `oat feedback --issue N` turns the run's own
+   limitations and its non-blocking review findings into issues that the queue already offers,
+   fingerprinted so nothing is filed twice; `--pr N` adds the required checks that failed after
+   the merge. What remains is the ingest for staging signals: today a failing staging run reaches
+   the queue only because a person files it.
 5. **Release tail** — staging → accept + promote → production with rollback ownership. Most
    organization-specific, so it comes last.
 

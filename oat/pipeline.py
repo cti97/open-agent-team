@@ -98,6 +98,7 @@ class RunReport:
     body_path: str = ""
     checks: list[dict[str, Any]] = field(default_factory=list)
     holdouts: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -112,6 +113,7 @@ class RunReport:
             "pr_body": self.body_path,
             "checks": self.checks,
             "holdouts": self.holdouts,
+            "findings": self.findings,
             "notes": self.notes,
             "errors": self.errors,
         }
@@ -180,13 +182,21 @@ class Pipeline:
         if self.options.contract_only:
             self.phase_contract()
             self.report.phase = "contract"
+            self.persist_report()
             return self.report
 
         self.phase_contract()
         self.phase_build()
         self.phase_verify()
         self.phase_deliver()
+        self.persist_report()
         return self.report
+
+    def persist_report(self) -> Path:
+        """Keep the report as data, not just prose: `oat feedback` reads this."""
+        path = self.state.artifact(self.issue, "report.json")
+        path.write_text(json.dumps(self.report.to_dict(), indent=2), encoding="utf-8")
+        return path
 
     # ------------------------------------------------------------------ #
     # Preparation
@@ -646,6 +656,9 @@ class Pipeline:
 
             evidence = self._test_evidence(contract, verify_wt, candidate, checks)
             verdict = self._review(contract, verify_wt, candidate, checks, evidence, holdout_summary)
+            self.report.findings = [
+                finding for finding in (verdict.findings or []) if isinstance(finding, dict)
+            ]
 
             for warning in false_confidence_warnings(checks, verdict, changed_files(verify_wt.path, self.cp.base_sha)):
                 self.report.notes.append(warning)

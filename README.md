@@ -132,6 +132,22 @@ stops being handed out until a human runs `oat release --issue N --reset`.
 A stale claim (a runner that died) expires after `claim_ttl_minutes` and is reported as `stale`;
 `oat release --issue N --force` takes it back. The claim never blocks a person.
 
+## The loop closes
+
+A run that hides its own weaknesses is just a faster way to be wrong. `oat feedback` files what
+the run recorded as issues back into the same queue:
+
+```bash
+oat feedback --issue 123            # limitations + non-blocking review findings
+oat feedback --issue 123 --pr 456   # also: required checks that failed after the merge
+```
+
+Each signal becomes one request file (or `gh issue create` when `issue_source = "gh"`), is
+fingerprinted, and is never filed twice: `.agent/state/issue-N/filed.json` is the ledger. A run
+that changed the tests, or passed review without findings, produces work for the next lap instead
+of a green checkmark that only looks clean. `queue.max_feedback_per_run` caps one bad run at three
+follow-ups, so the team cannot flood its own backlog.
+
 ## The six roles
 
 | Role | Tools | Can write | Job |
@@ -210,6 +226,7 @@ oat contract --issue N   Architect drafts the contract (stops for approval)
 oat approve --issue N    approve or --revoke the contract
 oat run --issue N        full pipeline; --resume, --yes, --no-publish, --dry-run
 oat run --next           claim the next ready issue from the queue and run it
+oat feedback --issue N   file the run's limitations as issues for the queue (--pr for post-merge)
 oat status --issue N     print the checkpoint
 oat holdouts --issue N   show the held-out checks a worker never sees
 oat clean --issue N      remove agent worktrees (--state also drops checkpoints)

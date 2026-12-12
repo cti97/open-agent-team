@@ -288,6 +288,9 @@ def _execute_run(cfg, args) -> int:
 
     artifact = pipeline.state.artifact(args.issue, "report.md")
     artifact.write_text(report.markdown(), encoding="utf-8")
+    pipeline.state.artifact(args.issue, "report.json").write_text(
+        json.dumps(report.to_dict(), indent=2), encoding="utf-8"
+    )
     print("\n" + report.markdown())
     print(f"report: {artifact}")
     return 0
@@ -379,6 +382,31 @@ def cmd_release(args) -> int:
     if args.reset:
         oat_queue.reset_counters(cfg.root, args.issue, cfg.project.branch_prefix)
         print(f"reset the attempt counter for issue #{args.issue}")
+    return 0
+
+
+def cmd_feedback(args) -> int:
+    cfg = _config(args.config)
+    from . import feedback as oat_feedback
+
+    items, problems = oat_feedback.collect(cfg, args.issue, pr=args.pr or "", gh=args.gh)
+    if not items:
+        print(oat_feedback.render(items, problems))
+        return 0
+    if args.dry_run:
+        print("dry run: would file")
+        print(oat_feedback.render(items, problems))
+        return 0
+
+    filed = 0
+    for item in items:
+        ok, destination = oat_feedback.file_feedback(cfg, args.issue, item, gh=args.gh)
+        status = "filed" if ok else "skipped"
+        print(f"{status}: {item.title} -> {destination}")
+        filed += 1 if ok else 0
+    for problem in problems:
+        print(f"note: {problem}")
+    print(f"\n{filed} new issue(s) for the queue; `oat queue` to see them")
     return 0
 
 
@@ -498,6 +526,13 @@ def build_parser() -> argparse.ArgumentParser:
     drop.add_argument("--force", action="store_true", help="release a claim held by someone else")
     drop.add_argument("--reset", action="store_true", help="also reset the attempt counter")
     drop.set_defaults(func=cmd_release)
+
+    fb = sub.add_parser("feedback", help="file the run's limitations as issues for the queue")
+    fb.add_argument("--issue", type=int, required=True)
+    fb.add_argument("--pr", help="also read post-merge check results from this PR")
+    fb.add_argument("--dry-run", action="store_true")
+    fb.add_argument("--gh", default="gh")
+    fb.set_defaults(func=cmd_feedback)
 
     status = sub.add_parser("status", help="print the checkpoint for an issue")
     status.add_argument("--issue", type=int, required=True)

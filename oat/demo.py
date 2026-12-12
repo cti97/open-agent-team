@@ -289,17 +289,18 @@ MOCK_SCRIPT = {
 }
 
 GH_STUB = '''#!/usr/bin/env python3
-"""Minimal stand-in for the gh CLI, used by `oat demo` and the e2e test."""
+"""Minimal stand-in for the gh CLI, used by `oat demo` and the e2e tests.
+
+Anything a test needs to configure lives next to this file:
+  gh-pr-view.json   what `gh pr view` answers (default: an open draft PR)
+  gh-issues.json    what `gh issue list` answers (default: nothing)
+"""
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 args = sys.argv[1:]
-record = Path(__file__).with_name("gh-calls.json")
-calls = json.loads(record.read_text()) if record.exists() else []
-calls.append(args)
-record.write_text(json.dumps(calls, indent=2))
 
 def head_sha(branch):
     try:
@@ -307,20 +308,38 @@ def head_sha(branch):
     except Exception:
         return ""
 
+here = Path(__file__).with_name("gh-calls.json")
+calls = json.loads(here.read_text()) if here.exists() else []
+calls.append(args)
+here.write_text(json.dumps(calls, indent=2))
+
+sibling = Path(__file__).parent
+
 if args[:2] == ["pr", "list"]:
     print("[]")
 elif args[:2] == ["pr", "create"]:
-    head = args[args.index("--head") + 1] if "--head" in args else ""
     print("https://github.com/demo/open-agent-team-demo/pull/1")
 elif args[:2] == ["pr", "view"]:
-    branch = args[2]
-    print(json.dumps({
-        "url": "https://github.com/demo/open-agent-team-demo/pull/1",
-        "isDraft": True,
-        "baseRefName": "main",
-        "headRefName": branch,
-        "headRefOid": head_sha(branch),
-    }))
+    configured = sibling / "gh-pr-view.json"
+    if configured.exists():
+        print(configured.read_text())
+    else:
+        branch = args[2]
+        print(json.dumps({
+            "url": "https://github.com/demo/open-agent-team-demo/pull/1",
+            "isDraft": True,
+            "baseRefName": "main",
+            "headRefName": branch,
+            "headRefOid": head_sha(branch),
+        }))
+elif args[:2] == ["issue", "list"]:
+    configured = sibling / "gh-issues.json"
+    print(configured.read_text() if configured.exists() else "[]")
+elif args[:2] == ["issue", "create"]:
+    created = len([c for c in calls if c[:2] == ["issue", "create"]])
+    print(f"https://github.com/demo/demo/issues/{created}")
+elif args[:2] == ["issue", "edit"]:
+    print("")
 sys.exit(0)
 '''
 

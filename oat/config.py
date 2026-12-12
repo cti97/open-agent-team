@@ -90,6 +90,7 @@ class QueueConfig:
     escalated_label: str = "ai-team/escalated"
     max_attempts: int = 3
     claim_ttl_minutes: int = 120
+    max_feedback_per_run: int = 3
 
 
 @dataclass
@@ -273,6 +274,7 @@ label = "ai-team"                 # open issues with this label are in the queue
 escalated_label = "ai-team/escalated"
 max_attempts = 3                  # failed runs before an issue is escalated to a human
 claim_ttl_minutes = 120           # a claim older than this is reported as stale
+max_feedback_per_run = 3          # follow-up issues filed from one run's limitations
 
 # Commands the verifier runs on the integrated commit. These are the checks the
 # team is accountable for; the Test Engineer also exercises the acceptance criteria.
