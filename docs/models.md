@@ -161,7 +161,8 @@ transcript in `.agent/state/issue-N/transcripts/` to see whether it was reading 
 | Agent never commits | expects the harness to | the harness auto-commits leftovers, so the handoff still exists |
 | Prose instead of tool calls | no native tool support | `tool_mode = "json"` |
 | HTTP 500 `error parsing tool call` | the model truncated its own tool-call JSON | the harness re-asks the turn with a nudge (3 tries), then fails the role honestly |
-| Checks fail with `No module named pytest` | the verifier inherits the CLI's environment | point `[project.checks]` at the interpreter that owns your tooling |
+| Checks fail with `No module named pytest` | the verifier inherits the CLI's environment | point `[project].checks` at the interpreter that owns your tooling |
+| A held-out check is malformed (exit 127, `File "<string>"` syntax error) | the model wrote a multi-statement `python -c` that does not parse | the run stops and names the check; fix the contract, not the code — `oat holdouts --issue N` |
 | Endless small edits | weak self-checks | lower `max_turns`; the turn limit is a feature |
 
 The honest summary: this pipeline makes a competent open model behave like a team. It does not
