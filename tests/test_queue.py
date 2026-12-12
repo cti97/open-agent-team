@@ -253,6 +253,24 @@ def test_a_failed_queued_run_releases_and_escalates(tmp_path, monkeypatch):
     assert queue.inspect(reloaded)[0].state == "escalated"
 
 
+def test_an_unapproved_contract_does_not_spend_an_attempt(tmp_path, monkeypatch):
+    """Exit 2 is a human gate, not a failure: release the claim, leave attempts alone."""
+    from oat import cli
+
+    repo = tmp_path / "repo"
+    build_demo_repo(repo)
+    make_origin(repo, tmp_path / "origin.git")
+    write_gh_stub(tmp_path / "bin")
+    config = _prepare_ready(repo)
+
+    monkeypatch.setenv("OAT_OWNER", "worker-a")
+    assert queue.claim(repo, 1, config.project.branch_prefix, owner="worker-a")[0]
+    cli._after_claim(config, 1, 2, "worker-a")
+
+    assert queue.read_claim(repo, 1, config.project.branch_prefix) is None
+    assert queue.read_counters(repo, 1, config.project.branch_prefix).attempts == 0
+
+
 def test_run_next_with_an_empty_queue_explains_itself(tmp_path, monkeypatch, capsys):
     from oat import cli
 

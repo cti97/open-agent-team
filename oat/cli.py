@@ -220,27 +220,38 @@ def cmd_run(args) -> int:
     code = _execute_run(cfg, args)
 
     if claimed is not None:
-        from . import queue as oat_queue
-
-        if code == 0:
-            oat_queue.release(cfg.root, claimed, cfg.project.branch_prefix, owner=args.owner)
-        else:
-            counters = oat_queue.bump_attempts(
-                cfg.root, claimed, cfg.project.branch_prefix,
-                error=f"run exited {code}", max_attempts=cfg.queue.max_attempts,
-            )
-            oat_queue.release(cfg.root, claimed, cfg.project.branch_prefix, force=True)
-            if counters.escalated:
-                oat_queue.label_issue(cfg, claimed, cfg.queue.escalated_label)
-                path = oat_queue.escalate_local(
-                    cfg, claimed,
-                    f"{counters.attempts} failed attempt(s); last error: {counters.last_error}",
-                )
-                log.error(
-                    f"issue #{claimed} escalated after {counters.attempts} failed attempt(s); "
-                    f"a human must look. Marker: {path}"
-                )
+        _after_claim(cfg, claimed, code, args.owner)
     return code
+
+
+def _after_claim(cfg, issue: int, code: int, owner: str | None) -> None:
+    """Settle a claim after a run: release on success, count real failures only.
+
+    Exit code 2 means "the contract is not approved" and 130 means "a human pressed
+    Ctrl-C". Neither is the issue's fault, so neither spends an attempt.
+    """
+    from . import queue as oat_queue
+
+    if code in (0, 2, 130):
+        oat_queue.release(cfg.root, issue, cfg.project.branch_prefix, owner=owner)
+        if code == 2:
+            print(f"released issue #{issue}: it is waiting for a human to approve the contract")
+        return
+
+    counters = oat_queue.bump_attempts(
+        cfg.root, issue, cfg.project.branch_prefix,
+        error=f"run exited {code}", max_attempts=cfg.queue.max_attempts,
+    )
+    oat_queue.release(cfg.root, issue, cfg.project.branch_prefix, force=True)
+    if counters.escalated:
+        oat_queue.label_issue(cfg, issue, cfg.queue.escalated_label)
+        path = oat_queue.escalate_local(
+            cfg, issue, f"{counters.attempts} failed attempt(s); last error: {counters.last_error}"
+        )
+        log.error(
+            f"issue #{issue} escalated after {counters.attempts} failed attempt(s); "
+            f"a human must look. Marker: {path}"
+        )
 
 
 def _execute_run(cfg, args) -> int:
