@@ -57,7 +57,7 @@ and the veto; and every shipped loop feeds the next lap of the same factory.
 | Split + queue (approved contract, dependency order) | **Partial** | `oat/contract.py` + `phase_contract`: the Architect drafts a contract with disjoint file ownership, validated dependency order, and an approval gate (`oat approve`). Missing: a cross-issue queue and splitting release intent into linked issues. |
 | Pick + claim | **Planned** | One issue per run is enforced by the per-issue workflow concurrency group; exclusive claims across a fleet and durable counters do not exist. |
 | Build (parallel, isolated) | **Done** | `phase_build`: parallel batches per dependency level, one worktree + branch per task from a single recorded SHA (`oat/worktree.py`), cherry-pick integration that aborts on conflict instead of guessing (`oat/integrate.py`). |
-| App validation (hidden holdouts) | **Planned** | Verification runs deterministic checks plus test-engineer evidence on a detached checkout (`oat/verify.py`), but the criteria come from the same contract the Architect wrote. There are no holdouts kept outside builder context — the highest-value gap (see planning order). |
+| App validation (hidden holdouts) | **Done** | `oat/holdouts.py`: the Architect authors 2–4 shell checks with the contract, stored in `refs/heads/ai-team/holdouts/issue-N` + a gitignored local file, never rendered into the contract. `phase_verify` runs them in the detached checkout; a failure reaches repair as a name and exit code only. Remaining gap: the criteria still originate from the same Architect, so a wrong criterion is a wrong holdout — a human approving the contract is the check on that. |
 | Code review (evidence-bound) | **Done** | `oat/verify.py::_review`: read-only reviewer, verdict bound to the candidate SHA (a cited mismatch is flagged), findings routed to the owning role (`route_findings`). |
 | Merge + output | **Done (conservative by design)** | `oat/deliver.py`: preflight (clean tree, HEAD == verified SHA, checks green, verdict PASS) → evidence PR body → `gh pr create --draft` → re-verify what GitHub actually received (`isDraft`, `headRefOid`, base). The team never merges; the human merge is the acceptance gate. |
 | Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Missing: a per-attempt retry counter with the "3 failed tries → ask owner" ladder; a build failure aborts immediately. |
@@ -97,14 +97,14 @@ The seams for the next steps already exist in the codebase:
 
 1. ✅ **The lap** (done, verified): contract → parallel build → SHA-bound verify → evidence
    draft PR, with checkpoints and resume.
-2. **Holdout evaluation** — criteria authored at contract time, stored outside worker-readable
-   context (a separate ref or directory the worktrees cannot read), run only in the verify phase.
-   `oat/verify.py`'s detached-worktree + `allow_write=False` seam is where they drop in with
-   minimal structural change. This closes the evaluation-independence gap: role independence
-   (separate test/review roles) is not evaluation independence — both judge against the same
-   contract the builder read.
+2. ✅ **Holdout evaluation** (done, verified): the Architect authors hidden checks with the
+   contract; they live on their own ref and a gitignored directory, run only in verification, and
+   reach a repair agent as a name and exit code. `phase_verify`'s detached worktree was the seam,
+   as predicted. What remains is the *human* half: approving a contract also approves its holdouts
+   (`oat holdouts --issue N`), and a criterion that is wrong in the contract is wrong in the check.
 3. **Queue + claims across issues** — issue label + atomic claim + durable counter, turning the
-   "one issue at a time" limit into a fleet primitive.
+   "one issue at a time" limit into a fleet primitive. Nothing in the codebase has moved toward
+   this yet; `state.py`'s per-issue ref naming is the nearest seam.
 4. **Closed feedback** — merged-PR and staging feedback becomes new issues that re-enter the loop.
 5. **Release tail** — staging → accept + promote → production with rollback ownership. Most
    organization-specific, so it comes last.

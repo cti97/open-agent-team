@@ -136,8 +136,9 @@ The course this is modelled on has seven steps. Here is where each one lives:
 2. **Team** — `oat/roles.py`: six role specs, tool allowlists, standing instructions; the contract is the handoff.
 3. **Isolation** — `oat/worktree.py`: one worktree + branch per task, all from one recorded SHA.
 4. **Build** — `oat/pipeline.py::phase_build`: parallel batch per dependency level, then integration.
-5. **Verify** — `oat/verify.py` + `phase_verify`: deterministic checks, then two independent
-   judgements, then a bounded repair loop bound to the candidate SHA.
+5. **Verify** — `oat/verify.py` + `phase_verify`: deterministic checks, held-out checks authored
+   with the contract, then two independent judgements, then a bounded repair loop bound to the
+   candidate SHA.
 6. **Deliver** — `oat/deliver.py`: preflight, PR body with evidence, push, draft PR, then verify
    what GitHub actually received.
 7. **Automate** — `.github/workflows/ai-team.yml` + `docs/agent-workflow.md`: checkpoints pushed
@@ -150,11 +151,32 @@ Everything in the PR body is collected from the repository, not from a model's s
 - the exact commits each role produced (`git rev-list start..head` per worktree),
 - the files each role changed (`git diff --name-only`), checked against the contract's ownership,
 - exit codes of the configured checks, run by the orchestrator on the integrated commit,
+- the held-out checks, authored before the build and executed by the harness alone,
 - the SHA the review was bound to; if the code changes, the approval is void,
 - the test engineer's per-criterion evidence, saved to `.agent/state/issue-N/`.
 
 Three green reports never add up to a green integration, so the final gate is a single commit
 that was tested and reviewed as one artefact.
+
+### Evaluation independence
+
+Separate test and review roles are *procedural* independence: both still judge against the same
+contract the builder read, so a builder that misread a criterion is graded on its own misreading.
+
+The Architect therefore also writes 2–4 **held-out checks** while writing the contract — before a
+single line of the implementation exists — as shell commands that exercise the behaviour:
+
+```json
+{"id": "H2", "name": "multiply rejects non-strings", "command": "python -c '...'", "expect_exit": 0}
+```
+
+They are stored in `refs/heads/ai-team/holdouts/issue-N` and a gitignored `.agent/holdouts/`
+file, never in the contract (which is committed to the branch every worker checks out), and they
+run only in verification, in the same detached checkout the checks use. `oat holdouts --issue N`
+is how *you* read them. A failing holdout reaches the repair agent as a name and an exit code; the
+command and its output stay in `.agent/state/`. `git fetch`, `git ls-remote` and `git archive` are
+refused to every worker, because fetching that ref is the one way a builder could read the test it
+is graded on.
 
 ## Commands
 
@@ -166,6 +188,7 @@ oat contract --issue N   Architect drafts the contract (stops for approval)
 oat approve --issue N    approve or --revoke the contract
 oat run --issue N        full pipeline; --resume, --yes, --no-publish, --dry-run
 oat status --issue N     print the checkpoint
+oat holdouts --issue N   show the held-out checks a worker never sees
 oat clean --issue N      remove agent worktrees (--state also drops checkpoints)
 oat demo                 end-to-end run with a scripted model, no GPU needed
 ```

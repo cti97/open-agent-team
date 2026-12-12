@@ -29,6 +29,11 @@ FORBIDDEN_COMMANDS: list[tuple[str, str]] = [
     (r"\bgh\s+pr\s+(merge|close|reopen)\b", "gh pr merge/close"),
     (r"\bgh\s+release\b", "gh release"),
     (r"\bgit\s+reset\s+--hard\b", "git reset --hard"),
+    # Reading the holdout ref would turn a hidden acceptance check back into a
+    # visible one, so fetching refs is not a worker capability.
+    (r"\bgit\s+fetch\b", "git fetch"),
+    (r"\bgit\s+ls-remote\b", "git ls-remote"),
+    (r"\bgit\s+archive\b", "git archive"),
     (r"\bgit\s+checkout\s+--\s+\.", "discarding working changes"),
     (r"\bgit\s+clean\s+-[a-zA-Z]*[fx]", "git clean"),
     (r"\bgit\s+worktree\s+(remove|prune)\b", "git worktree removal"),
@@ -452,6 +457,24 @@ _PLAN_SCHEMA: dict[str, Any] = {
             },
         },
         "open_questions": {"type": "array", "items": {"type": "string"}},
+        "holdouts": {
+            "type": "array",
+            "description": (
+                "Hidden acceptance checks, authored now and never shown to the engineers. "
+                "Each is a shell command run against the finished build in a clean checkout."
+            ),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "command": {"type": "string"},
+                    "expect_exit": {"type": "integer"},
+                    "expect_stdout": {"type": "string"},
+                },
+                "required": ["name", "command"],
+            },
+        },
     },
     "required": ["title", "acceptance_criteria", "tasks"],
 }

@@ -223,6 +223,27 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_holdouts(args) -> int:
+    """Show the hidden acceptance checks — for the human, never for a worker."""
+    cfg = _config(args.config)
+    from . import holdouts as oat_holdouts
+
+    holdouts = oat_holdouts.load(cfg.root, args.issue)
+    source = oat_holdouts.path(cfg.root, args.issue)
+    if not holdouts:
+        holdouts = oat_holdouts.fetch(cfg.root, args.issue, cfg.project.branch_prefix)
+        source = oat_holdouts.ref(cfg.project.branch_prefix, args.issue)
+    if not holdouts:
+        print(f"no holdout checks recorded for issue #{args.issue}")
+        return 1
+    if args.json:
+        print(json.dumps([holdout.to_dict() for holdout in holdouts], indent=2))
+        return 0
+    print(oat_holdouts.render_human(holdouts))
+    print(f"\nsource: {source}")
+    return 0
+
+
 def cmd_clean(args) -> int:
     cfg = _config(args.config)
     from .worktree import WorktreeManager
@@ -322,6 +343,11 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="print the checkpoint for an issue")
     status.add_argument("--issue", type=int, required=True)
     status.set_defaults(func=cmd_status)
+
+    hidden = sub.add_parser("holdouts", help="show the hidden acceptance checks for an issue")
+    hidden.add_argument("--issue", type=int, required=True)
+    hidden.add_argument("--json", action="store_true")
+    hidden.set_defaults(func=cmd_holdouts)
 
     clean = sub.add_parser("clean", help="remove agent worktrees")
     clean.add_argument("--issue", type=int, required=True)

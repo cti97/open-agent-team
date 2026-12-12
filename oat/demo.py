@@ -144,6 +144,8 @@ around it with `a / (1 / b)`, which loses precision.
 - the whole test suite passes
 """
 
+_PY = shlex.quote(sys.executable)
+
 MOCK_SCRIPT = {
     "architect": [
         {
@@ -186,6 +188,34 @@ MOCK_SCRIPT = {
                             },
                         ],
                         "open_questions": [],
+                        "holdouts": [
+                            {
+                                "id": "H1",
+                                "name": "multiply returns the product for ints and floats",
+                                "command": f'{_PY} -c "from app.calc import multiply; assert multiply(6, 7) == 42; assert multiply(-2, 3.5) == -7.0"',
+                                "expect_exit": 0,
+                            },
+                            {
+                                "id": "H2",
+                                "name": "multiply rejects non-numeric input",
+                                "command": (
+                                    f'{_PY} -c "from app.calc import multiply\n'
+                                    "import sys\n"
+                                    "try:\n"
+                                    "    multiply('6', 7)\n"
+                                    "except TypeError:\n"
+                                    "    sys.exit(0)\n"
+                                    'sys.exit(1)"'
+                                ),
+                                "expect_exit": 0,
+                            },
+                            {
+                                "id": "H3",
+                                "name": "the repository test suite passes",
+                                "command": f"{_PY} -m pytest -q",
+                                "expect_exit": 0,
+                            },
+                        ],
                     },
                 },
             ],
@@ -311,7 +341,8 @@ def build_demo_repo(target: Path) -> Path:
     )
     pytest_cmd = f"{shlex.quote(sys.executable)} -m pytest -q"
     (target / "oat.toml").write_text(DEMO_CONFIG.replace("__PYTEST__", pytest_cmd), encoding="utf-8")
-    (target / ".agent" / "mock-script.json").write_text(json.dumps(MOCK_SCRIPT, indent=2), encoding="utf-8")
+    script = json.dumps(MOCK_SCRIPT, indent=2).replace("__PY__", shlex.quote(sys.executable))
+    (target / ".agent" / "mock-script.json").write_text(script, encoding="utf-8")
     (target / "docs" / "work-items" / "issue-1.request.md").write_text(ISSUE, encoding="utf-8")
     (target / ".gitignore").write_text(".agent/\n__pycache__/\n.pytest_cache/\n", encoding="utf-8")
 

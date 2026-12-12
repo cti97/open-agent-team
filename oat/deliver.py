@@ -72,9 +72,21 @@ def build_pr_body(
     integrated_files: list[str],
     repair_cycles: int,
     limitations: list[str] | None = None,
+    holdouts: list[dict[str, Any]] | None = None,
 ) -> str:
     criteria = "\n".join(f"- [x] {item}" for item in contract.acceptance_criteria) or "- (none)"
     files = "\n".join(f"- `{path}`" for path in integrated_files) or "- (none)"
+    holdout_lines = []
+    for item in holdouts or []:
+        result = "pass" if item.get("passed") else f"fail (exit {item.get('exit_code', '?')})"
+        holdout_lines.append(f"| {item.get('name', item.get('id', '?'))} | {result} |")
+    hidden = (
+        "Held-out checks authored with the contract, before any code existed, and never shown to "
+        "the engineers (commands withheld by design):\n\n"
+        "| check | result |\n|---|---|\n" + "\n".join(holdout_lines)
+        if holdout_lines
+        else "No held-out checks were authored for this contract; the criteria rest on the review."
+    )
     worker_lines = []
     for handoff in handoffs:
         worker_lines.append(
@@ -115,6 +127,8 @@ Deterministic checks on `{short(candidate)}`:
 {render_checks(checks)}
 
 Independent review: **{verdict.verdict}**{f' — {verdict.summary.strip()[:400]}' if verdict.summary else ""}
+
+{hidden}
 
 ## Reviewed commit
 

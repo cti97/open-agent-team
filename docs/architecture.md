@@ -38,6 +38,7 @@ must commit, must report its SHA, and must stop after two repair cycles. So thos
 | `handoff.py` | Evidence collected from git | Claims are replaced by commits, changed files and exit codes |
 | `integrate.py` | Cherry-pick in dependency order | A conflict is aborted and reported, never resolved by guessing |
 | `verify.py` | Deterministic checks + verdict parsing | Checks run by the harness, not reported by a model |
+| `holdouts.py` | Held-out checks: parse, validate, store, run | The builder never sees the check it is graded on |
 | `deliver.py` | PR body, push, draft PR, read-back | Publish only if clean + SHA matches + checks pass + review PASS |
 | `state.py` | Checkpoints, resume, remote state ref | State is separate from verified code, survives a lost runner |
 | `pipeline.py` | Phase orchestration, repair loop | Approval is bound to a commit; repair cycles are bounded |
@@ -112,6 +113,35 @@ and each level is integrated before the next starts. Independent work still runs
 Then the repair loop: findings are routed to the role that owns the file, repaired in a fresh
 worktree from the candidate SHA, cherry-picked, and the **whole** verification runs again on the
 new SHA. Approval is attached to a SHA, so a repair invalidates it.
+
+## Evaluation independence: held-out checks
+
+Role separation is not evaluation independence: the Test Engineer and the Reviewer both judge
+against the same contract the builder read. If the builder misread a criterion, all three agree on
+the wrong thing confidently.
+
+So the Architect authors 2–4 **holdouts** with the contract, before any code exists:
+
+```json
+{"id": "H2", "name": "multiply rejects non-strings", "command": "python -c '...'", "expect_exit": 0}
+```
+
+| Property | How it is enforced |
+|---|---|
+| Authored before the code | produced in `phase_contract`, from the issue text only |
+| Not in the contract | `contract.render` never emits them; a test asserts the rendered file has none |
+| Not reachable from a worktree | stored in `.agent/holdouts/issue-N.json` (gitignored) and pushed to `refs/heads/ai-team/holdouts/issue-N`, never on the integration branch |
+| Not readable by fetching | every worker's `bash` refuses `git fetch`, `git ls-remote` and `git archive` |
+| Not visible in the failure either | a repair agent receives a name and an exit code; the command and output stay in `.agent/state/issue-N/holdouts-<sha>.md` |
+| Not publishable by accident | the checkpoint and PR body carry names + verdicts only |
+
+They run in `phase_verify`, in the same detached checkout as the configured checks, before the
+test engineer and the reviewer. A failure is a finding routed like any other, so it enters the
+bounded repair loop; the new candidate is re-verified from scratch.
+
+The human half: `oat approve` approves the contract, and `oat holdouts --issue N` shows the checks
+that contract implies. A wrong criterion is still a wrong holdout — that one stays with the person
+who approved it.
 
 ## Failure modes the design accepts
 

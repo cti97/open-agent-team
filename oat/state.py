@@ -34,6 +34,7 @@ class Checkpoint:
     workers: dict[str, str] = field(default_factory=dict)
     integration: dict[str, Any] = field(default_factory=dict)
     checks: list[dict[str, Any]] = field(default_factory=list)
+    holdouts: list[dict[str, Any]] = field(default_factory=list)
     verdict: dict[str, Any] = field(default_factory=dict)
     delivery: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -93,44 +94,56 @@ def state_ref(prefix: str, issue: int) -> str:
     return f"refs/heads/{prefix}/state/issue-{issue}"
 
 
-def push_checkpoint(repo: Path, checkpoint: Checkpoint, ref: str, remote: str = "origin") -> tuple[bool, str]:
-    """Build a one-file commit with plumbing and push it to its own ref."""
-    payload = json.dumps(checkpoint.to_dict(), indent=2).encode("utf-8")
-    scratch = repo / ".agent" / "state" / f"issue-{checkpoint.issue}"
-    scratch.mkdir(parents=True, exist_ok=True)
-    file_path = scratch / "checkpoint.json"
-    file_path.write_bytes(payload)
+def _git(repo: Path, args: list[str], stdin: str | None = None) -> str:
+    proc = subprocess.run(
+        args, cwd=str(repo), capture_output=True, text=True, input=stdin, timeout=120,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"{args} failed")
+    return proc.stdout.strip()
 
-    def run(args: list[str], stdin: str | None = None) -> str:
-        proc = subprocess.run(args, cwd=str(repo), capture_output=True, text=True,
-                              input=stdin, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.strip() or f"{args} failed")
-        return proc.stdout.strip()
 
+def push_file_ref(repo: Path, ref: str, file_name: str, content: bytes,
+                  message: str, remote: str = "origin") -> tuple[bool, str]:
+    """Write one file as a one-file commit and push it to its own ref.
+
+    Metadata lives on a ref of its own: it never mixes into the verified branch,
+    and a fresh clone can recover it without a runner's disk.
+    """
     try:
-        blob = run(["git", "hash-object", "-w", str(file_path)])
-        tree = run(["git", "mktree"], stdin=f"100644 blob {blob}\tcheckpoint.json\n")
-        commit = run(["git", "commit-tree", tree, "-m",
-                      f"state: issue {checkpoint.issue} at {checkpoint.phase}"])
-        run(["git", "push", remote, f"+{commit}:{ref}"])
+        scratch = Path(repo) / ".agent" / "refs"
+        scratch.mkdir(parents=True, exist_ok=True)
+        file_path = scratch / file_name
+        file_path.write_bytes(content)
+        blob = _git(repo, ["git", "hash-object", "-w", str(file_path)])
+        tree = _git(repo, ["git", "mktree"], stdin=f"100644 blob {blob}\t{file_name}\n")
+        commit = _git(repo, ["git", "commit-tree", tree, "-m", message])
+        _git(repo, ["git", "push", remote, f"+{commit}:{ref}"])
         return True, commit
     except Exception as exc:  # noqa: BLE001 - state push is best effort
         return False, str(exc)
 
 
-def fetch_checkpoint(repo: Path, ref: str, destination: Path, remote: str = "origin") -> Checkpoint | None:
-    def run(args: list[str]) -> str:
-        proc = subprocess.run(args, cwd=str(repo), capture_output=True, text=True, timeout=120,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.strip() or f"{args} failed")
-        return proc.stdout
-
+def fetch_file_ref(repo: Path, ref: str, file_name: str, remote: str = "origin") -> str | None:
     try:
-        run(["git", "fetch", remote, ref])
-        content = run(["git", "cat-file", "-p", "FETCH_HEAD:checkpoint.json"])
-    except Exception:  # noqa: BLE001 - nothing to resume
+        _git(repo, ["git", "fetch", remote, ref])
+        return _git(repo, ["git", "cat-file", "-p", f"FETCH_HEAD:{file_name}"])
+    except Exception:  # noqa: BLE001 - nothing to recover
+        return None
+
+
+def push_checkpoint(repo: Path, checkpoint: Checkpoint, ref: str, remote: str = "origin") -> tuple[bool, str]:
+    """Push the checkpoint as a one-file commit on its own ref."""
+    payload = json.dumps(checkpoint.to_dict(), indent=2).encode("utf-8")
+    return push_file_ref(
+        repo, ref, "checkpoint.json", payload, f"state: issue {checkpoint.issue} at {checkpoint.phase}", remote
+    )
+
+
+def fetch_checkpoint(repo: Path, ref: str, destination: Path, remote: str = "origin") -> Checkpoint | None:
+    content = fetch_file_ref(repo, ref, "checkpoint.json", remote)
+    if content is None:
         return None
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(content, encoding="utf-8")

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import WORKER_ROLES, log
+from . import holdouts as oat_holdouts
 from .agent import Agent, AgentResult, Budget
 from .config import Config
 from .contract import (
@@ -96,6 +97,7 @@ class RunReport:
     pr_url: str = ""
     body_path: str = ""
     checks: list[dict[str, Any]] = field(default_factory=list)
+    holdouts: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -109,6 +111,7 @@ class RunReport:
             "pr_url": self.pr_url,
             "pr_body": self.body_path,
             "checks": self.checks,
+            "holdouts": self.holdouts,
             "notes": self.notes,
             "errors": self.errors,
         }
@@ -119,6 +122,11 @@ class RunReport:
         ) or "| _(none)_ | |"
         notes = "\n".join(f"- {note}" for note in self.notes) or "- none"
         errors = "\n".join(f"- {error}" for error in self.errors)
+        hidden = "\n".join(
+            f"- {item.get('name', item.get('id', '?'))}: "
+            f"{'pass' if item.get('passed') else 'fail'}"
+            for item in self.holdouts
+        ) or "- none"
         return (
             f"# Run report — issue #{self.issue}\n\n"
             f"- phase reached: **{self.phase}**\n"
@@ -128,6 +136,7 @@ class RunReport:
             f"- draft PR: {self.pr_url or '(not opened)'}\n"
             f"- PR body: `{self.body_path or '(not written)'}`\n\n"
             f"## Checks\n\n| command | exit |\n|---|---|\n{checks}\n\n"
+            f"## Hidden holdout checks\n\n{hidden}\n\n"
             f"## Notes\n\n{notes}\n" + (f"\n## Errors\n\n{errors}\n" if errors else "")
         )
 
@@ -328,7 +337,16 @@ class Pipeline:
             "Step 2: decide the acceptance criteria that prove this issue is solved.\n"
             "Step 3: split the work into 2–4 tasks, each owned by exactly one of "
             f"{', '.join(WORKER_ROLES)}. Assign disjoint files. Name dependencies by task id.\n"
-            "Step 4: call `submit_plan` with the structured contract.\n\n"
+            "Step 4: author 2–4 hidden holdout checks: shell commands that verify the acceptance "
+            "criteria by BEHAVIOUR (import the module and exercise it, run a CLI, hit an endpoint). "
+            "They run once, in a clean checkout, after the build, and the engineers never see them. "
+            "Write them for the finished code as specified by the issue — not for any particular "
+            "implementation. A holdout may be a pytest invocation, but it must not depend on a test "
+            "file the implementers wrote. Each command must run non-interactively from the "
+            "repository root and exit 0 when the behaviour holds: prefer `python -m pytest -q "
+            "<node id>` or a short `python -c` one-liner; never put multi-line blocks (try/except, "
+            "def, for) inside `python -c`, and never rely on shell quoting tricks.\n"
+            "Step 5: call `submit_plan` with the structured contract, including `holdouts`.\n\n"
             "You have read-only tools in this phase: you cannot edit files, run commands or "
             "implement the change. You are producing the plan only. Every task needs at least one "
             "owned file path; ownership must be disjoint across tasks. If the issue is too vague to "
@@ -350,10 +368,11 @@ class Pipeline:
         problems = validate(contract)
         if problems:
             log.warn("contract rejected: " + "; ".join(problems))
-            contract = self._retry_contract(contract, plan, problems, issue_text)
+            contract, plan = self._retry_contract(contract, plan, problems, issue_text)
 
         write(contract, path)
         commit_all(self.integration.path, f"contract: issue #{self.issue} — {contract.title}")
+        self._author_holdouts(plan)
         self.contract = contract
         self.cp.advance("contract", contract_path=str(path), batch_start_sha=head_sha(self.integration.path))
         self._save_state()
@@ -362,7 +381,7 @@ class Pipeline:
         return contract
 
     def _retry_contract(self, contract: Contract, plan: dict, problems: list[str],
-                        issue_text: str) -> Contract:
+                        issue_text: str) -> tuple[Contract, dict]:
         feedback = (
             "Your previous plan was rejected by the contract validator.\n\n"
             "Previous plan (JSON):\n```json\n"
@@ -384,7 +403,45 @@ class Pipeline:
         remaining = validate(retried)
         if remaining:
             raise PipelineError("contract is still invalid: " + "; ".join(remaining))
-        return retried
+        return retried, (plan or contract.to_plan())
+
+    def _author_holdouts(self, plan: dict) -> None:
+        """Store the hidden checks outside every worker's reach.
+
+        Authored now, before any code exists, so they cannot encode a
+        particular implementation. Kept out of the contract file on purpose:
+        the contract is committed to the branch every worker checks out.
+        """
+        parsed = oat_holdouts.parse(plan)
+        rejected = oat_holdouts.problems(parsed)
+        if rejected:
+            log.warn("holdout checks rejected: " + "; ".join(rejected))
+        holdouts = oat_holdouts.acceptable(parsed)
+        oat_holdouts.store(self.root, self.issue, holdouts)
+        if not holdouts:
+            note = "no hidden holdout checks were authored; evaluation independence is not enforced"
+            self.report.notes.append(note)
+            log.warn(note)
+        else:
+            log.info(
+                f"{len(holdouts)} hidden holdout check(s) stored in "
+                f"{oat_holdouts.path(self.root, self.issue).relative_to(self.root)}"
+            )
+        if self.options.publish and not self.options.dry_run:
+            ok, detail = oat_holdouts.push(self.root, self.issue, self.config.project.branch_prefix)
+            if not ok:
+                log.warn(f"could not push the holdouts ref: {detail[:200]}")
+
+    def _load_holdouts(self) -> list[oat_holdouts.Holdout]:
+        holdouts = oat_holdouts.load(self.root, self.issue)
+        if holdouts:
+            return holdouts
+        if self.options.resume:
+            recovered = oat_holdouts.fetch(self.root, self.issue, self.config.project.branch_prefix)
+            if recovered:
+                log.info(f"recovered {len(recovered)} hidden holdout check(s) from origin")
+                return recovered
+        return []
 
     def _approval_gate(self) -> None:
         assert self.contract is not None
@@ -393,9 +450,17 @@ class Pipeline:
             self._save_state()
             return
         if not self.options.yes:
+            hidden = oat_holdouts.load(self.root, self.issue)
+            extra = (
+                f"\n  {len(hidden)} hidden holdout check(s) are stored outside the worktrees"
+                f" (`oat holdouts --issue {self.issue}` to read them)."
+                if hidden
+                else "\n  no hidden holdout checks were authored for this contract."
+            )
             raise ApprovalRequired(
                 f"contract for issue #{self.issue} needs approval:\n"
-                f"  {self.cp.contract_path}\n\n"
+                f"  {self.cp.contract_path}\n"
+                f"{extra}\n\n"
                 "Review it, then run either:\n"
                 f"  oat approve --issue {self.issue}\n"
                 f"  oat run --issue {self.issue} --resume --yes"
@@ -527,6 +592,7 @@ class Pipeline:
             log.info("verification already recorded for " + short(self.cp.candidate_sha))
             self.report.verdict = str(self.cp.verdict.get("verdict", ""))
             self.report.checks = self.cp.checks
+            self.report.holdouts = self.cp.holdouts
             return
 
         max_repairs = self.options.max_repairs
@@ -549,21 +615,52 @@ class Pipeline:
             for result in checks:
                 log.info(f"check `{result.command}` -> exit {result.exit_code}")
 
+            # The one thing no worker has seen: checks authored before the code existed.
+            authored = self._load_holdouts()
+            holdout_results = oat_holdouts.run(
+                verify_wt.path, authored, self.config.limits.bash_timeout_s
+            )
+            holdouts_ok = oat_holdouts.all_passed(holdout_results) if holdout_results else True
+            holdout_summary = oat_holdouts.summary(holdout_results)
+            for result in holdout_results:
+                state = "pass" if result.passed else f"FAIL (exit {result.exit_code})"
+                log.info(f"holdout {result.holdout_id} '{result.name}' -> {state}")
+            if holdout_results:
+                log.info(holdout_summary)
+            broken = oat_holdouts.malformed(holdout_results)
+            self._write_holdout_evidence(holdout_results, authored, candidate)
+
+            if broken:
+                # A check that cannot run is a contract defect. Grading the build with it
+                # would blame the engineers for the Architect's syntax error, and skipping
+                # it would silently weaken the gate.
+                self.cp.holdouts = oat_holdouts.to_checkpoint(holdout_results)
+                self._save_state()
+                raise PipelineError(
+                    "held-out check(s) are malformed and cannot grade this build: "
+                    + "; ".join(broken)
+                    + f"\nInspect with `oat holdouts --issue {self.issue}`, fix the contract "
+                    "(re-run `oat clean --issue N --yes --state`, then `oat run`), and resume. "
+                    f"Detail: {self.state.artifact(self.issue, 'holdouts-' + short(candidate) + '.md')}"
+                )
+
             evidence = self._test_evidence(contract, verify_wt, candidate, checks)
-            verdict = self._review(contract, verify_wt, candidate, checks, evidence)
+            verdict = self._review(contract, verify_wt, candidate, checks, evidence, holdout_summary)
 
             for warning in false_confidence_warnings(checks, verdict, changed_files(verify_wt.path, self.cp.base_sha)):
                 self.report.notes.append(warning)
 
-            if checks_ok and verdict.passed:
+            if checks_ok and holdouts_ok and verdict.passed:
                 self.cp.advance(
                     "verified",
                     candidate_sha=candidate,
                     checks=[c.to_dict() for c in checks],
+                    holdouts=oat_holdouts.to_checkpoint(holdout_results),
                     verdict=verdict.to_dict(),
                     repair_cycle=self.cp.repair_cycle,
                 )
                 self.report.checks = [c.to_dict() for c in checks]
+                self.report.holdouts = oat_holdouts.to_checkpoint(holdout_results)
                 self.report.verdict = verdict.verdict
                 self._save_state()
                 log.info(f"verified {short(candidate)}: PASS")
@@ -571,21 +668,35 @@ class Pipeline:
 
             self.report.notes.append(
                 f"verification failed on {short(candidate)}: checks={'pass' if checks_ok else 'fail'}, "
-                f"review={verdict.verdict}"
+                f"holdouts={'pass' if holdouts_ok else 'fail'}, review={verdict.verdict}"
             )
             if self.cp.repair_cycle >= max_repairs:
                 self.cp.checks = [c.to_dict() for c in checks]
+                self.cp.holdouts = oat_holdouts.to_checkpoint(holdout_results)
                 self.cp.verdict = verdict.to_dict()
                 self._save_state()
                 raise PipelineError(
                     f"verification failed after {self.cp.repair_cycle} repair cycle(s); "
-                    f"checks={'pass' if checks_ok else 'fail'}, review={verdict.verdict}. "
+                    f"checks={'pass' if checks_ok else 'fail'}, "
+                    f"holdouts={'pass' if holdouts_ok else 'fail'}, review={verdict.verdict}. "
                     f"See {self.state.artifact(self.issue, 'report.md')}"
                 )
 
             self.cp.repair_cycle += 1
-            candidate = self._repair(contract, candidate, checks, verdict)
+            self.cp.holdouts = oat_holdouts.to_checkpoint(holdout_results)
+            candidate = self._repair(contract, candidate, checks, verdict, holdout_results)
             self._save_state()
+
+    def _write_holdout_evidence(self, results: list[oat_holdouts.HoldoutResult],
+                                authored: list[oat_holdouts.Holdout], candidate: str) -> None:
+        """Full detail (commands, output) stays local; only pass/fail is published."""
+        by_id = {holdout.id: holdout for holdout in authored}
+        path = self.state.artifact(self.issue, f"holdouts-{short(candidate)}.md")
+        path.write_text(
+            f"# Hidden holdout evidence for {candidate}\n\n"
+            + oat_holdouts.render_evidence(results, by_id),
+            encoding="utf-8",
+        )
 
     def _test_evidence(self, contract: Contract, worktree: Worktree, candidate: str,
                        checks: list[CheckResult]) -> str:
@@ -622,9 +733,16 @@ class Pipeline:
         return result.summary + ("\nBlockers: " + "; ".join(result.blockers) if result.blockers else "")
 
     def _review(self, contract: Contract, worktree: Worktree, candidate: str,
-                checks: list[CheckResult], evidence: str) -> Verdict:
+                checks: list[CheckResult], evidence: str, holdout_summary: str = "") -> Verdict:
         changed = changed_files(worktree.path, self.cp.base_sha)
         check_lines = "\n".join(f"- `{c.command}` → exit {c.exit_code}" for c in checks) or "- (none)"
+        hidden = (
+            f"\n\nHidden acceptance checks (authored before the build, run by the harness):\n"
+            f"- {holdout_summary}\n"
+            "Their commands are withheld on purpose. If one failed, the behaviour it covers does not hold."
+            if holdout_summary
+            else ""
+        )
         prompt = (
             f"Review the integrated change for issue #{contract.issue} at commit {candidate}.\n"
             "You can read, search and diff; you cannot modify anything.\n\n"
@@ -633,6 +751,7 @@ class Pipeline:
             + "\n".join(f"- {item}" for item in contract.acceptance_criteria)
             + f"\n\nChanged files:\n" + "\n".join(f"- {path}" for path in changed)
             + f"\n\nChecks (executed by the harness):\n{check_lines}"
+            + hidden
             + f"\n\nTest engineer's evidence:\n{evidence[:6000]}"
             + "\n\nLook for: unmet acceptance criteria, regressions, security problems, "
             "ownership violations, tests weakened to pass, and evidence that does not match the code.\n"
@@ -659,10 +778,14 @@ class Pipeline:
         return verdict
 
     def _repair(self, contract: Contract, candidate: str, checks: list[CheckResult],
-                verdict: Verdict) -> str:
+                verdict: Verdict, holdout_results: list | None = None) -> str:
         assert self.integration is not None
         log.phase("repair", f"cycle {self.cp.repair_cycle}")
         routed = route_findings(verdict, contract)
+        # A withheld check tells the repair agent only that a behaviour is wrong.
+        for finding in oat_holdouts.findings(holdout_results or []):
+            owner = contract.owner_of(str(finding.get("file", ""))) or "backend-engineer"
+            routed.setdefault(owner, []).append(finding)
         failing = [c for c in checks if not c.passed]
         if failing and not routed:
             routed = {"backend-engineer": [{"file": "(checks)", "problem": c.command, "required_fix": "make the check pass"}
@@ -756,6 +879,7 @@ class Pipeline:
             integrated_files=integrated,
             repair_cycles=self.cp.repair_cycle,
             limitations=self.report.notes,
+            holdouts=self.cp.holdouts,
         )
         body_path = self.root / ".git" / "agent-pr.md"
         body_path.write_text(body, encoding="utf-8")

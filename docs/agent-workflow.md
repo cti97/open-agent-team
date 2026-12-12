@@ -37,11 +37,28 @@ commit to `refs/heads/ai-team/state/issue-<n>`:
 | `workers` | task id → worker head SHA |
 | `candidate_sha` | the commit that was tested and reviewed |
 | `checks` | command + exit code + output of the deterministic checks |
+| `holdouts` | held-out check id, name, exit code, pass/fail — never the command |
 | `verdict` | review verdict, summary, findings |
 | `delivery` | PR number, URL, draft flag, head SHA |
 
 State is metadata, kept out of the verified branch on purpose. A rerun fetches the ref and resumes;
 it does not depend on the previous runner's disk.
+
+## Held-out checks
+
+The contract phase also authors 2–4 hidden checks and stores them in
+`refs/heads/ai-team/holdouts/issue-<n>` (local copy: `.agent/holdouts/issue-<n>.json`). They run in
+verification, before the test engineer and the reviewer, in the same detached checkout.
+
+- They are **not** in the contract file, not in any worker prompt, and not in the PR body.
+- A worker's `bash` cannot `git fetch`, `git ls-remote` or `git archive`, so it cannot pull the ref.
+- A failure reaches the repair agent as `a held-out check named '<name>' failed (exit N)`. The
+  command and its output stay in `.agent/state/issue-<n>/holdouts-<sha>.md`.
+- `oat holdouts --issue <n>` shows them to the person who approved the contract.
+
+If the Architect authors none, the run continues but records
+`no hidden holdout checks were authored; evaluation independence is not enforced` in the PR's
+limitations. Treat that note as a degraded run, not a clean one.
 
 ## Rerun semantics
 
