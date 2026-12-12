@@ -233,11 +233,13 @@ With a small local model, expect to widen `max_turns` for implementers: a 20B mo
 - **Checks must be honest.** If `[project.checks]` is empty, verification rests on the review
   alone, and the PR body says so.
 - **One issue at a time per branch.** Concurrency across issues is a repository-level concern
-  (the workflow serialises runs); this tool does not build a fleet.
+  (the workflow serialises runs *of the same issue*; different issues may run in parallel);
+  this tool does not build a fleet.
 - **Cost estimates are estimates.** `max_cost_usd` uses your configured per-million prices.
 
 ## Docs
 
+- [`docs/vision.md`](docs/vision.md) — the factory vision, what this repo implements today, and the planning order
 - [`docs/architecture.md`](docs/architecture.md) — module map, phases, the invariants each module protects
 - [`docs/models.md`](docs/models.md) — endpoint recipes, the JSON tool protocol, per-role model choice, what breaks
 - [`docs/agent-workflow.md`](docs/agent-workflow.md) — the unattended runbook: checkpoints, reruns, limits, escalation

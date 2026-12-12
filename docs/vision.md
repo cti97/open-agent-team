@@ -1,0 +1,127 @@
+# Vision
+
+*The system this repository is one lap of. Verified against `main` on 2026-12-12 — every
+"done" below cites the code that implements it.*
+
+## One line
+
+A closed operating system in which release intent, independent evaluation, parallel execution,
+and feedback form one system — agents supply throughput, humans own direction, acceptance, and
+escalation.
+
+## The factory loop
+
+GitHub issues are the input; a human-accepted merge is the delivery output. The team's own output
+is an evidence-bound **draft PR** — merging stays with a person, by design. Many laps, one issue
+per lap:
+
+1. **Split + queue** — owner + planning agent turn release intent (outcome, scope, exclusions)
+   into approved, linked, dependency-ordered issues.
+2. **Pick + claim** — one issue per worker, isolated work.
+3. **Build** — ship simple or full ship; open/update a PR.
+4. **App validation** — user workflows, hidden holdouts, revision evidence.
+5. **Code review** — review evidence, approve or return, protected paths.
+6. **Merge + output** — reviewed revision, required CI green, merged PR.
+
+## The four load-bearing ideas
+
+1. **Evaluation independence** — holdout scenarios are authored up front and kept outside builder
+   context: used to test, never to build. The builder can't see or write the test it's graded on.
+2. **Bounded failure** — retries are budgeted, not infinite: 3 failed tries → ask owner; 2 review
+   send-backs max → escalate. Escalation is a designed path, and rework must carry evidence.
+3. **Parallelism through isolation** — exclusive claims, durable counters, isolated workspaces,
+   integration checks let many workers run without stepping on each other.
+4. **Closed feedback** — staging feedback becomes new issues and re-enters the same loop. The
+   system is a cycle that feeds itself, not a linear pipeline.
+
+## The human layer
+
+Humans are not workers. Owner sets intent, approves the issue split, answers questions, resolves
+exhausted retry budgets; manager reviews the wider system. The release tail is human-gated:
+Staging (owner tests integrated release) → Accept + promote (explicit acceptance; promote the
+tested artifact) → Production (release when accepted; health checks and rollback ownership).
+Nothing ships that hasn't been accepted.
+
+## Distilled principle
+
+Agents build in parallel, in isolation, against approved scope; an independent evaluation grades
+them with evidence; failure is budgeted and escalates to a human; humans own intent, acceptance,
+and the veto; and every shipped loop feeds the next lap of the same factory.
+
+---
+
+## Status in this repository
+
+| Vision element | Status | Where it lives / what is missing |
+|---|---|---|
+| Split + queue (approved contract, dependency order) | **Partial** | `oat/contract.py` + `phase_contract`: the Architect drafts a contract with disjoint file ownership, validated dependency order, and an approval gate (`oat approve`). Missing: a cross-issue queue and splitting release intent into linked issues. |
+| Pick + claim | **Planned** | One issue per run is enforced by the per-issue workflow concurrency group; exclusive claims across a fleet and durable counters do not exist. |
+| Build (parallel, isolated) | **Done** | `phase_build`: parallel batches per dependency level, one worktree + branch per task from a single recorded SHA (`oat/worktree.py`), cherry-pick integration that aborts on conflict instead of guessing (`oat/integrate.py`). |
+| App validation (hidden holdouts) | **Planned** | Verification runs deterministic checks plus test-engineer evidence on a detached checkout (`oat/verify.py`), but the criteria come from the same contract the Architect wrote. There are no holdouts kept outside builder context — the highest-value gap (see planning order). |
+| Code review (evidence-bound) | **Done** | `oat/verify.py::_review`: read-only reviewer, verdict bound to the candidate SHA (a cited mismatch is flagged), findings routed to the owning role (`route_findings`). |
+| Merge + output | **Done (conservative by design)** | `oat/deliver.py`: preflight (clean tree, HEAD == verified SHA, checks green, verdict PASS) → evidence PR body → `gh pr create --draft` → re-verify what GitHub actually received (`isDraft`, `headRefOid`, base). The team never merges; the human merge is the acceptance gate. |
+| Bounded failure | **Partial** | Repair cycles are capped at `[limits].max_repair_cycles` (default 2), bound to the candidate SHA, with an escalation report on exhaustion. Missing: a per-attempt retry counter with the "3 failed tries → ask owner" ladder; a build failure aborts immediately. |
+| Parallelism through isolation (fleet) | **Partial** | Isolation is done (worktrees per task); fleet-level claims and durable counters are not. The tool is explicitly one issue at a time. |
+| Closed feedback | **Planned** | No path yet from merged-PR or staging feedback back into new issues. |
+| Release tail (staging → accept + promote → production) | **Planned** | The pipeline stops at the draft PR. The release tail is deliberately out of scope for this repository today. |
+
+## Verified README claims
+
+Checked against the code on 2026-12-12 (102 tests pass; `oat demo` runs end-to-end in ~1.7s):
+
+| Claim | Verdict | Evidence |
+|---|---|---|
+| Six roles, tool allowlists, standing instructions | ✅ | `oat/roles.py`: architect read-only, reviewer read-only + diff, only release-engineer may publish; role specs override call-site flags. |
+| One worktree + branch per task, all from one recorded SHA | ✅ | `oat/worktree.py` `create(start_sha)`; `phase_build` records `batch_start_sha`. |
+| Parallel batch per dependency level, then integration | ✅ | `oat/pipeline.py` `phase_build`: ready-set by dependencies, `ThreadPoolExecutor`, cherry-pick in dependency order. |
+| Deterministic checks + two independent judgements + repair loop bound to candidate SHA | ✅ | `oat/verify.py` `run_checks` (real subprocess, exit codes); test-engineer runs `allow_write=False` and dirt is reverted; repair loop raises at `max_repairs`. |
+| Repair cycles ≤ 2 | ✅ | `oat/config.py` `Limits.max_repair_cycles = 2`, enforced in `phase_verify`. |
+| Evidence collected from git, not the model's word | ✅ | `git diff --name-only` + `git rev-list` (`oat/gitutils.py`), ownership check via `ownership_violations`, per-criterion evidence in `.agent/state/issue-N/`. |
+| Deliver: preflight → evidence PR body → push → draft PR → verify what GitHub received | ✅ | `oat/deliver.py`: `gh pr create --draft`, then `gh pr view` re-checks `isDraft` / `headRefOid` / base. |
+| Checkpoints on their own ref; resume without duplicating delivery | ✅ | `oat/state.py`: git plumbing pushes `refs/heads/ai-team/state/issue-N`; `create_or_update_pr` edits an existing PR instead of duplicating. |
+| Honest limits (empty checks → PR says so; cost is an estimate) | ✅ | Notes flow into the PR body's limitations section; `Budget.cost()` uses configured per-Mtok prices. |
+| Tests: real repos/worktrees/cherry-picks, only model + GitHub stubbed | ✅ | `tests/` build real repositories with `MockProvider` and a stub `gh`. |
+
+## Corrections applied to this doc set
+
+- The factory loop originally read *"merged pull requests are the delivery output"*. The
+  implementation stops at a draft PR and a human merge — stricter than the original line.
+  Corrected above: the team's output is an evidence-bound draft PR; acceptance is the human's.
+- The README's "Honest limits" said the workflow *serialises runs*. The concurrency group is
+  per-issue (`ai-team-<issue>`), so different issues can run in parallel; what is serialised is
+  runs of the *same* issue. README corrected.
+
+## Planning order
+
+The seams for the next steps already exist in the codebase:
+
+1. ✅ **The lap** (done, verified): contract → parallel build → SHA-bound verify → evidence
+   draft PR, with checkpoints and resume.
+2. **Holdout evaluation** — criteria authored at contract time, stored outside worker-readable
+   context (a separate ref or directory the worktrees cannot read), run only in the verify phase.
+   `oat/verify.py`'s detached-worktree + `allow_write=False` seam is where they drop in with
+   minimal structural change. This closes the evaluation-independence gap: role independence
+   (separate test/review roles) is not evaluation independence — both judge against the same
+   contract the builder read.
+3. **Queue + claims across issues** — issue label + atomic claim + durable counter, turning the
+   "one issue at a time" limit into a fleet primitive.
+4. **Closed feedback** — merged-PR and staging feedback becomes new issues that re-enter the loop.
+5. **Release tail** — staging → accept + promote → production with rollback ownership. Most
+   organization-specific, so it comes last.
+
+## Positioning
+
+The pattern — issue as work queue → coordinated assignments → parallel worktrees → draft PR with
+test results — was popularised for Claude Code by
+[Chase's "Opus 5.5 + GitHub" course](https://x.com/0xChaseTM/status/2109980695787454803). This
+repository is the same engineering discipline rebuilt for open weights. The wider
+"software factory" family
+([cbeeswax](https://github.com/cbeeswax/software-factory),
+[addyosmani](https://github.com/addyosmani/factory),
+[Hangar](https://github.com/timoknapp/hangar),
+[Factory.ai](https://factory.ai/news/software-factory),
+[Vercel's ai-sdk-factory](https://vercel.com/blog/building-a-software-factory-for-ai-sdk))
+covers the same loop at varying maturity; none of them closes the full release tail either. The
+holdout literature ([SpecBench](https://arxiv.org/html/2605.21384),
+[holdout test suites](https://specstory.com/learning/verification/holdout-tests)) names the
+evaluation-independence gap that step 2 of the planning order exists to close.
