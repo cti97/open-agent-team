@@ -110,3 +110,49 @@ def test_remove_all_cleans_worktrees(git_repo, tmp_path):
     assert (tmp_path / "wt" / "issue-9" / "backend-engineer-T1").exists()
     assert manager.remove_all(9) == 1
     assert not (tmp_path / "wt" / "issue-9" / "backend-engineer-T1").exists()
+
+
+def test_concurrent_worktree_creation_is_serialised(git_repo, tmp_path, monkeypatch):
+    import threading
+    import time
+
+    import oat.worktree as worktree_mod
+
+    manager = WorktreeManager(git_repo, tmp_path / "wt", "ai-team", 10)
+    start = head_sha(git_repo)
+    real_git = worktree_mod.git
+    guard = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def slow_git(cwd, *args, **kwargs):
+        nonlocal active, max_active
+        if args[:2] == ("worktree", "add"):
+            with guard:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.05)
+            try:
+                return real_git(cwd, *args, **kwargs)
+            finally:
+                with guard:
+                    active -= 1
+        return real_git(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(worktree_mod, "git", slow_git)
+    errors = []
+
+    def create(task_id):
+        try:
+            manager.create("backend-engineer", task_id, start)
+        except Exception as exc:  # pragma: no cover - only hit on regression
+            errors.append(exc)
+
+    threads = [threading.Thread(target=create, args=(f"T{i}",)) for i in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors
+    assert max_active == 1
